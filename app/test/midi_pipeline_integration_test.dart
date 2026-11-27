@@ -16,6 +16,66 @@ void main() {
 
   group('EventChannel Multiplexing (Hotplug & Stream Integrations)', () {
     test(
+      'SysEx7 records reach the control stream alongside voice batches',
+      () async {
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        const midiChannel = MethodChannel(
+          'com.petersdigital.openmidicontrol/midi',
+        );
+        const eventsChannel = EventChannel(
+          'com.petersdigital.openmidicontrol/midi_events',
+        );
+        late MockStreamHandlerEventSink native;
+        messenger.setMockMethodCallHandler(midiChannel, (_) async => null);
+        messenger.setMockStreamHandler(
+          eventsChannel,
+          MockStreamHandler.inline(
+            onListen: (arguments, events) {
+              expect(arguments, 3);
+              native = events;
+            },
+          ),
+        );
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(midiChannel, null);
+          messenger.setMockStreamHandler(eventsChannel, null);
+        });
+        final service = MidiService(useBackgroundWorker: false);
+        addTearDown(service.dispose);
+        final captured = service.sysEx7Frames.take(2).toList();
+        final voice = service.midiEventsStream.first;
+        await Future<void>.delayed(Duration.zero);
+        final record = <String, Object>{
+          'type': 'sysex7',
+          'generation': 42,
+          'sequence': 1,
+          'group': 7,
+          'timestampNs': 1234567890123,
+          'payload': Uint8List.fromList([0, 0, 0x66, 0x14, 0x1a, 0]),
+        };
+        native.success({...record, 'group': 16});
+        native.success({...record, 'payload': Uint8List(513)});
+        native.success({
+          ...record,
+          'payload': Uint8List.fromList([0x80]),
+        });
+        native.success(record);
+        native.success(Int64List.fromList([-2, 42, 1, 0x20e74064, 0, 1000]));
+        native.success({...record, 'sequence': 2});
+
+        final frames = await captured;
+        expect(frames.map((frame) => frame.sequence), [1, 2]);
+        expect(frames.first.payload, [0, 0, 0x66, 0x14, 0x1a, 0]);
+        expect(frames.first.group, 7);
+        expect(frames.first.generation, 42);
+        expect(frames.first.timestampNs, 1234567890123);
+        expect(() => frames.first.payload[0] = 1, throwsUnsupportedError);
+        expect((await voice).single.ump, 0x20e74064);
+      },
+    );
+
+    test(
       'MCU routes gestures to the selected generation and consumes host feedback',
       () async {
         final messenger =
@@ -126,7 +186,7 @@ void main() {
               ),
               MockStreamHandler.inline(
                 onListen: (arguments, events) {
-                  expect(arguments, 2);
+                  expect(arguments, 3);
                   native = events;
                 },
               ),

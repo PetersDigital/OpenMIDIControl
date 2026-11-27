@@ -13,6 +13,7 @@ import 'dart:isolate';
 import '../core/models/control_state.dart';
 import '../core/models/action_payload.dart';
 import '../core/models/midi_event.dart';
+import '../core/models/sysex7_frame.dart';
 import '../core/protocol/mcu/mcu_codec.dart';
 import '../core/protocol/mcu/mcu_protocol_node.dart';
 import '../core/router/midi_router.dart';
@@ -286,6 +287,8 @@ class MidiService {
   Stream<Map<String, dynamic>> get uiStateUpdates => _uiStateController.stream;
 
   late final Stream<List<MidiEvent>> midiEventsStream;
+  final _sysEx7Controller = StreamController<SysEx7Frame>.broadcast();
+  Stream<SysEx7Frame> get sysEx7Frames => _sysEx7Controller.stream;
 
   late final StreamController<bool> _hostConnectionController;
   Stream<bool> get hostConnectionStream => _hostConnectionController.stream;
@@ -347,7 +350,14 @@ class MidiService {
       );
     }
     final batches = _eventsChannel
-        .receiveBroadcastStream(2)
+        .receiveBroadcastStream(3)
+        .map((event) {
+          if (!_isDisposed && event is Map<Object?, Object?>) {
+            final frame = SysEx7Frame.fromPlatform(event);
+            if (frame != null) _sysEx7Controller.add(frame);
+          }
+          return event;
+        })
         .where((event) => event is Int64List)
         .map((event) => _LazyMidiEventList.decode(event as Int64List))
         .where((batch) => batch != null)
@@ -705,6 +715,7 @@ class MidiService {
     _mcuRouteChanges.close();
     _initTimer?.cancel();
     _rawStreamSubscription?.cancel();
+    _sysEx7Controller.close();
     _incomingFallbackSink?.dispose();
     _workerReceivePortSubscription?.cancel();
     _uiStateController.close();
