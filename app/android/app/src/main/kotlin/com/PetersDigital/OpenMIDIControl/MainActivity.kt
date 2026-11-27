@@ -861,29 +861,19 @@ class MainActivity : FlutterActivity() {
         activeSessions[backendId] = ActivePortSession(generation, portBuffer, portJob)
 
         val umpDecoder = if (isUmp) UmpStreamDecoder() else null
-        val forwardUmp: (Int, Int, Long) -> Unit = { word0, word1, timestamp ->
+        val byteDecoder = if (isUmp) null else Midi1StreamDecoder()
+        val forwardVoice: (Int, Int, Long) -> Unit = { word0, word1, timestamp ->
             MidiParser.processChannelVoice(
                 word0, word1, timestamp, false, portBuffer, suppressionWindowNs, lastSentTime
             )
         }
         backend.startReceiving { msg, offset, count, timestamp ->
+            val nowNs = if (timestamp == 0L) System.nanoTime() else timestamp
             if (umpDecoder != null) {
-                val nowNs = if (timestamp == 0L) System.nanoTime() else timestamp
-                umpDecoder.read(msg, offset, count, nowNs, forwardUmp)
-                return@startReceiving
+                umpDecoder.read(msg, offset, count, nowNs, forwardVoice)
+            } else {
+                byteDecoder?.read(msg, offset, count, nowNs, forwardVoice)
             }
-            MidiParser.processMidiPayload(
-                msg = msg,
-                offset = offset,
-                count = count,
-                timestamp = if (timestamp == 0L) System.nanoTime() else timestamp,
-                isVirtual = false,
-                incomingEventsSink = portBuffer,
-                suppressionWindowNs = suppressionWindowNs,
-                lastSentTime = lastSentTime,
-                isDebug = BuildConfig.DEBUG,
-                isUmpTransport = false
-            )
         }
     }
 
