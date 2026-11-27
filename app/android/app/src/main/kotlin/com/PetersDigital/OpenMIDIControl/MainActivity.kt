@@ -453,6 +453,35 @@ class MainActivity : FlutterActivity() {
                         result.error("INVALID_ARGUMENT", "Events batch is required", null)
                     }
                 }
+                "getMidiOutputGeneration" -> {
+                    val host = hostMidiBackend
+                    result.success(if (host?.inputPort != null) activeSessions[host.portId]?.generation else null)
+                }
+                "sendSysEx7" -> {
+                    val generation = call.argument<Number>("generation")?.toLong()
+                    val group = call.argument<Number>("group")?.toLong()
+                    val payload = call.argument<ByteArray>("payload")
+                    val host = hostMidiBackend
+                    val port = host?.inputPort
+                    if (generation == null || host == null || port == null ||
+                        activeSessions[host.portId]?.generation != generation
+                    ) {
+                        result.error("MIDI_ROUTE_CHANGED", "The selected MIDI output is unavailable", null)
+                    } else if (group == null || group !in 0L..15L || payload == null) {
+                        result.error("INVALID_ARGUMENT", "Invalid SysEx7 group or payload", null)
+                    } else {
+                        val message = SysEx7Encoder.encode(payload, group.toInt(), host.isUmp)
+                        if (message == null) {
+                            result.error("INVALID_ARGUMENT", "Invalid SysEx7 payload for this transport", null)
+                        } else if (message.size > port.maxMessageSize) {
+                            result.error("SYSEX7_PORT_LIMIT", "SysEx7 frame exceeds the port write limit", null)
+                        } else if (host.trySend(message, 0, message.size, System.nanoTime())) {
+                            result.success(true)
+                        } else {
+                            result.error("SYSEX7_SEND_FAILED", "The MIDI output did not accept the frame", null)
+                        }
+                    }
+                }
                 "getMcuRouteGeneration" -> {
                     val host = hostMidiBackend
                     val group = call.argument<Int>("group") ?: 0

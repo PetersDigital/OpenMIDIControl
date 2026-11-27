@@ -8,7 +8,7 @@ internal fun interface SysEx7Receiver {
 
 /** One bounded assembly for a MIDI byte stream or a UMP group. */
 internal class SysEx7Assembler {
-    private val payload = ByteArray(512)
+    private val payload = ByteArray(MAX_SYSEX7_PAYLOAD)
     private var size = 0
     private var open = false
     private var startedAtNs = 0L
