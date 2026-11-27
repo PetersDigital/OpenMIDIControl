@@ -75,7 +75,17 @@ class MainActivity : FlutterActivity() {
     private val emptyBuffers = Channel<LongArray>(capacity = 8)
     private val nextPortGeneration = java.util.concurrent.atomic.AtomicLong()
     private var useMidiBatchV2 = false
+    @Volatile private var sysExBridge: Channel<IncomingSysEx7>? = null
+    private var sysExDispatchJob: Job? = null
     private val incomingPeripheralUmpChannel = Channel<Long>(capacity = Channel.UNLIMITED)
+
+    private class IncomingSysEx7(
+        val generation: Long,
+        val sequence: Long,
+        val group: Int,
+        val timestampNs: Long,
+        val payload: ByteArray,
+    )
 
     // Per-port sharded processing session state
     private class ActivePortSession(
@@ -294,13 +304,18 @@ class MainActivity : FlutterActivity() {
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, EVENTS_CHANNEL).setStreamHandler(
             object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
-                    useMidiBatchV2 = arguments == 2
+                    useMidiBatchV2 = arguments == 2 || arguments == 3
                     eventSink = events
+                    stopSysExDispatch()
+                    if (arguments == 3 && events != null) {
+                        startSysExDispatch(events)
+                    }
                     startBatchDispatchTimer()
                 }
 
                 override fun onCancel(arguments: Any?) {
                     eventSink = null
+                    stopSysExDispatch()
                     stopBatchDispatchTimer()
                 }
             }
@@ -515,6 +530,33 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+    }
+
+    private fun startSysExDispatch(events: EventChannel.EventSink) {
+        // Each frame is at most 512 bytes. Keep control traffic off the voice ring.
+        val inbox = Channel<IncomingSysEx7>(capacity = 32)
+        sysExBridge = inbox
+        sysExDispatchJob = coroutineScope.launch(Dispatchers.Main) {
+            for (frame in inbox) {
+                if (hostMidiBackend?.portId?.let(activeSessions::get)?.generation != frame.generation) continue
+                events.success(mapOf(
+                    "type" to "sysex7",
+                    "generation" to frame.generation,
+                    "sequence" to frame.sequence,
+                    "group" to frame.group,
+                    "timestampNs" to frame.timestampNs,
+                    "payload" to frame.payload,
+                ))
+            }
+        }
+    }
+
+    private fun stopSysExDispatch() {
+        val inbox = sysExBridge
+        sysExBridge = null
+        inbox?.cancel()
+        sysExDispatchJob?.cancel()
+        sysExDispatchJob = null
     }
 
     private fun isValidMcuBatch(events: LongArray, isUmp: Boolean): Boolean {
@@ -860,8 +902,15 @@ class MainActivity : FlutterActivity() {
 
         activeSessions[backendId] = ActivePortSession(generation, portBuffer, portJob)
 
-        val umpDecoder = if (isUmp) UmpStreamDecoder() else null
-        val byteDecoder = if (isUmp) null else Midi1StreamDecoder()
+        var sequence = 0L
+        val forwardSysEx = SysEx7Receiver { group, payload, timestamp ->
+            val inbox = sysExBridge
+            if (inbox != null) {
+                inbox.trySend(IncomingSysEx7(generation, ++sequence, group, timestamp, payload))
+            }
+        }
+        val umpDecoder = if (isUmp) UmpStreamDecoder(forwardSysEx) else null
+        val byteDecoder = if (isUmp) null else Midi1StreamDecoder(forwardSysEx)
         val forwardVoice: (Int, Int, Long) -> Unit = { word0, word1, timestamp ->
             MidiParser.processChannelVoice(
                 word0, word1, timestamp, false, portBuffer, suppressionWindowNs, lastSentTime
@@ -1038,6 +1087,7 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         mainThreadHandler.removeCallbacksAndMessages(null)
         eventSink = null
+        stopSysExDispatch()
         systemEventSink = null
         coroutineScope.cancel()
         teardownMidiDeviceCallback()
