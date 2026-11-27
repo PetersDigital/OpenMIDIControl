@@ -465,6 +465,46 @@ class MidiService {
     return true;
   }
 
+  Future<int?> getMidiOutputGeneration() async {
+    if (_isDisposed) return null;
+    try {
+      final generation = await _channel.invokeMethod<int>(
+        'getMidiOutputGeneration',
+      );
+      return !_isDisposed ? generation : null;
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  Future<bool> sendSysEx7({
+    required int generation,
+    required Uint8List payload,
+    int group = 0,
+  }) async {
+    if (_isDisposed ||
+        generation <= 0 ||
+        group < 0 ||
+        group > 15 ||
+        !SysEx7Frame.isValidPayload(payload)) {
+      return false;
+    }
+    try {
+      return await _channel.invokeMethod<bool>('sendSysEx7', {
+            'generation': generation,
+            'group': group,
+            'payload': payload,
+          }) ??
+          false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   void stopMcuSession({bool releaseGestures = true}) {
     _mcuSessionRequest++;
     final hadRoute = hasMcuRoute;

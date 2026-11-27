@@ -4,6 +4,8 @@
 import 'dart:typed_data';
 
 final class SysEx7Frame {
+  static const maxPayloadLength = 512;
+
   final int generation;
   final int sequence;
   final int group;
@@ -34,10 +36,12 @@ final class SysEx7Frame {
         group > 15 ||
         timestampNs is! int ||
         payload is! Uint8List ||
-        payload.length > 512 ||
-        payload.any((byte) => byte > 0x7f)) {
+        !isValidPayload(payload)) {
       return null;
     }
     return SysEx7Frame._(generation, sequence, group, timestampNs, payload);
   }
+
+  static bool isValidPayload(Uint8List payload) =>
+      payload.length <= maxPayloadLength && !payload.any((byte) => byte > 0x7f);
 }

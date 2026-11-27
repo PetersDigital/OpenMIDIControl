@@ -16,6 +16,76 @@ void main() {
 
   group('EventChannel Multiplexing (Hotplug & Stream Integrations)', () {
     test(
+      'outbound SysEx7 carries the selected generation and validates input',
+      () async {
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
+        const events = EventChannel(
+          'com.petersdigital.openmidicontrol/midi_events',
+        );
+        messenger.setMockStreamHandler(
+          events,
+          MockStreamHandler.inline(onListen: (_, _) {}),
+        );
+        final requests = <Map<Object?, Object?>>[];
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'getMidiOutputGeneration') return 42;
+          if (call.method == 'sendSysEx7') {
+            final args = call.arguments as Map<Object?, Object?>;
+            requests.add(args);
+            if (args['generation'] != 42) {
+              throw PlatformException(code: 'MIDI_ROUTE_CHANGED');
+            }
+            return true;
+          }
+          return null;
+        });
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(channel, null);
+          messenger.setMockStreamHandler(events, null);
+        });
+        final service = MidiService(useBackgroundWorker: false);
+        addTearDown(service.dispose);
+        final generation = await service.getMidiOutputGeneration();
+        final inquiry = Uint8List.fromList([0x7e, 0x7f, 6, 1]);
+
+        expect(generation, 42);
+        expect(
+          await service.sendSysEx7(
+            generation: generation!,
+            payload: inquiry,
+            group: 2,
+          ),
+          isTrue,
+        );
+        expect(
+          await service.sendSysEx7(generation: 41, payload: inquiry),
+          isFalse,
+        );
+        expect(
+          await service.sendSysEx7(generation: 42, payload: Uint8List(513)),
+          isFalse,
+        );
+        expect(
+          await service.sendSysEx7(
+            generation: 42,
+            payload: Uint8List.fromList([0xf0]),
+          ),
+          isFalse,
+        );
+        expect(
+          await service.sendSysEx7(generation: 42, payload: inquiry, group: 16),
+          isFalse,
+        );
+        expect(requests, hasLength(2));
+        expect(requests.first['generation'], 42);
+        expect(requests.first['group'], 2);
+        expect(requests.first['payload'], inquiry);
+      },
+    );
+
+    test(
       'SysEx7 records reach the control stream alongside voice batches',
       () async {
         final messenger =
