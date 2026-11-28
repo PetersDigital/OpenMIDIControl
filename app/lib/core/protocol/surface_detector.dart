@@ -61,6 +61,7 @@ final class SurfaceDetector {
   bool isPing(MidiEvent event) =>
       event.sourceId == sourceId &&
       (event.ump == 0x20900000 ||
+          event.ump == 0x20800040 ||
           (event.ump == 0x40800000 && event.umpWord1 == 0x80000000));
 
   void expireHui() {
