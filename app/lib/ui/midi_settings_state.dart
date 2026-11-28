@@ -11,6 +11,25 @@ import 'midi_service.dart';
 
 enum MidiProtocolMode { generic, mcu, hui, auto }
 
+final midiRouteStatusProvider = StreamProvider.autoDispose<MidiRouteStatus?>(
+  (ref) => ref.watch(midiServiceProvider).watchMidiRoute(),
+);
+
+final effectiveSurfaceLabelProvider = Provider.autoDispose<String>((ref) {
+  final mode = ref.watch(midiProtocolModeProvider).value;
+  return switch (mode) {
+    MidiProtocolMode.mcu => 'MCU',
+    MidiProtocolMode.hui => 'HUI',
+    MidiProtocolMode.auto
+        when ref.watch(mcuRouteActiveProvider).value == true =>
+      'MCU',
+    MidiProtocolMode.auto
+        when ref.watch(huiHeaderLampsProvider).value != null =>
+      'HUI',
+    _ => 'Generic',
+  };
+});
+
 final midiProtocolModeProvider =
     AsyncNotifierProvider<MidiProtocolModeNotifier, MidiProtocolMode>(
       MidiProtocolModeNotifier.new,

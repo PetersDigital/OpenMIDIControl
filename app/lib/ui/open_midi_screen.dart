@@ -20,10 +20,13 @@ import 'midi_service.dart';
 import 'midi_settings_state.dart'
     show
         MidiProtocolMode,
+        effectiveSurfaceLabelProvider,
         huiHeaderLampsProvider,
         mcuLampLitProvider,
         mcuRouteActiveProvider,
-        midiProtocolModeProvider;
+        mcuSessionStatusProvider,
+        midiProtocolModeProvider,
+        midiRouteStatusProvider;
 import 'performance_ticker_mixin.dart';
 import 'layout_document_state.dart';
 import 'settings_screen.dart';
@@ -1003,6 +1006,16 @@ class _DynamicConnectionIslandState
       MidiStatus.connectionLost => ("CONNECTION LOST", const Color(0xFFE57373)),
       MidiStatus.disconnected => ("DISCONNECTED", const Color(0xFFBDBDBD)),
     };
+    final route = ref.watch(midiRouteStatusProvider).value;
+    final surface = ref.watch(effectiveSurfaceLabelProvider);
+    final mcuStatus = surface == 'MCU'
+        ? ref.watch(mcuSessionStatusProvider).value
+        : null;
+    final connectionText = route == null
+        ? statusText
+        : '$surface · ${route.protocol.label}'
+              '${route.isUmp ? ' UMP' : ''} · ${route.transport}'
+              '${mcuStatus == McuSessionStatus.awaitingFeedback ? ' · Waiting for host' : ''}';
 
     return ConfigGestureWrapper(
       key: const ValueKey('connection_status_island'),
@@ -1089,7 +1102,7 @@ class _DynamicConnectionIslandState
                                 crossAxisAlignment: CrossAxisAlignment.center,
                                 children: [
                                   Text(
-                                    statusText,
+                                    connectionText,
                                     style: AppText.system(
                                       color: statusColor,
                                       fontSize: 11,

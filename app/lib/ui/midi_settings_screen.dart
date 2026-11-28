@@ -3,6 +3,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/protocol/ump/ump_endpoint_session.dart';
 import 'diagnostics/diagnostics_console.dart';
 import 'midi_service.dart';
 import 'midi_settings_state.dart';
@@ -24,6 +25,7 @@ class MidiSettingsScreen extends ConsumerWidget {
       connectedMidiDeviceProvider.select((state) => state.outputPort),
     );
     final midiStatus = ref.watch(midiStatusProvider);
+    final route = ref.watch(midiRouteStatusProvider).value;
     final midiDevicesAsyncValue = ref.watch(midiDevicesProvider);
     final protocol = ref.watch(midiProtocolModeProvider).value;
     final mcuStatus = protocol == MidiProtocolMode.mcu
@@ -106,6 +108,28 @@ class MidiSettingsScreen extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 8),
+          if (route != null)
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+              title: Text(
+                '${route.transport} · ${route.protocol.label}'
+                '${route.isUmp ? ' UMP' : ''}',
+              ),
+              subtitle: Text(
+                [
+                  if (route.endpointName case final name? when name.isNotEmpty)
+                    name,
+                  if (route.peerProtocol case final peer?)
+                    'Peer reports ${peer.label}',
+                  if (route.functionBlockCount case final count?)
+                    count == 1 ? '1 function block' : '$count function blocks',
+                  if (route.discovery == UmpDiscoveryStatus.waiting)
+                    'Waiting for UMP endpoint',
+                  if (route.discovery == UmpDiscoveryStatus.timedOut)
+                    'No UMP discovery reply',
+                ].join(' · '),
+              ),
+            ),
           if (ref.watch(midiServiceProvider).midiCiDiscoveryAvailable)
             ListTile(
               title: const Text('Discover MIDI-CI peers'),
@@ -130,7 +154,7 @@ class MidiSettingsScreen extends ConsumerWidget {
             ),
           ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-            title: const Text('MIDI protocol'),
+            title: const Text('Surface mode'),
             subtitle: protocol == MidiProtocolMode.mcu
                 ? Text(switch (mcuStatus) {
                     McuSessionStatus.awaitingFeedback =>
