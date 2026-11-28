@@ -82,17 +82,30 @@ class MainActivity : FlutterActivity() {
     private val emptyBuffers = Channel<LongArray>(capacity = 8)
     private val nextPortGeneration = java.util.concurrent.atomic.AtomicLong()
     private var useMidiBatchV2 = false
-    @Volatile private var sysExBridge: Channel<IncomingSysEx7>? = null
-    private var sysExDispatchJob: Job? = null
+    @Volatile private var controlBridge: Channel<IncomingControlFrame>? = null
+    private var controlDispatchJob: Job? = null
     private val incomingPeripheralUmpChannel = Channel<Long>(capacity = Channel.UNLIMITED)
 
+    private sealed interface IncomingControlFrame {
+        val generation: Long
+        val sequence: Long
+        val timestampNs: Long
+    }
+
     private class IncomingSysEx7(
-        val generation: Long,
-        val sequence: Long,
+        override val generation: Long,
+        override val sequence: Long,
         val group: Int,
-        val timestampNs: Long,
+        override val timestampNs: Long,
         val payload: ByteArray,
-    )
+    ) : IncomingControlFrame
+
+    private class IncomingUmpStream(
+        override val generation: Long,
+        override val sequence: Long,
+        override val timestampNs: Long,
+        val words: IntArray,
+    ) : IncomingControlFrame
 
     // Per-port sharded processing session state
     private class ActivePortSession(
@@ -313,16 +326,16 @@ class MainActivity : FlutterActivity() {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                     useMidiBatchV2 = arguments == 2 || arguments == 3
                     eventSink = events
-                    stopSysExDispatch()
+                    stopControlDispatch()
                     if (arguments == 3 && events != null) {
-                        startSysExDispatch(events)
+                        startControlDispatch(events)
                     }
                     startBatchDispatchTimer()
                 }
 
                 override fun onCancel(arguments: Any?) {
                     eventSink = null
-                    stopSysExDispatch()
+                    stopControlDispatch()
                     stopBatchDispatchTimer()
                 }
             }
@@ -517,6 +530,30 @@ class MainActivity : FlutterActivity() {
                     val host = hostMidiBackend
                     result.success(if (host?.inputPort != null) activeSessions[host.portId]?.generation else null)
                 }
+                "getUmpStreamRouteGeneration" -> {
+                    val host = hostMidiBackend
+                    result.success(
+                        if (host != null && host.isUmp && host.inputPort != null && host.outputPort != null)
+                            activeSessions[host.portId]?.generation else null
+                    )
+                }
+                "sendUmpStream" -> {
+                    val generation = call.argument<Number>("generation")?.toLong()
+                    val packet = call.argument<ByteArray>("packet")
+                    val host = hostMidiBackend
+                    if (generation == null || host == null || !host.isUmp ||
+                        host.inputPort == null || host.outputPort == null ||
+                        activeSessions[host.portId]?.generation != generation
+                    ) {
+                        result.error("MIDI_ROUTE_CHANGED", "The bidirectional UMP route is unavailable", null)
+                    } else if (packet == null || packet.size != 16 || (packet[0].toInt() and 0xf0) != 0xf0) {
+                        result.error("INVALID_ARGUMENT", "Expected one 128-bit UMP Stream packet", null)
+                    } else if (host.trySend(packet, 0, packet.size, System.nanoTime())) {
+                        result.success(true)
+                    } else {
+                        result.error("UMP_STREAM_SEND_FAILED", "The MIDI output did not accept the packet", null)
+                    }
+                }
                 "sendSysEx7" -> {
                     val generation = call.argument<Number>("generation")?.toLong()
                     val group = call.argument<Number>("group")?.toLong()
@@ -621,31 +658,40 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun startSysExDispatch(events: EventChannel.EventSink) {
-        // Each frame is at most 512 bytes. Keep control traffic off the voice ring.
-        val inbox = Channel<IncomingSysEx7>(capacity = 32)
-        sysExBridge = inbox
-        sysExDispatchJob = coroutineScope.launch(Dispatchers.Main) {
+    private fun startControlDispatch(events: EventChannel.EventSink) {
+        // Keep bounded control frames off the voice ring.
+        val inbox = Channel<IncomingControlFrame>(capacity = 32)
+        controlBridge = inbox
+        controlDispatchJob = coroutineScope.launch(Dispatchers.Main) {
             for (frame in inbox) {
                 if (hostMidiBackend?.portId?.let(activeSessions::get)?.generation != frame.generation) continue
-                events.success(mapOf(
-                    "type" to "sysex7",
+                val record = mutableMapOf<String, Any>(
                     "generation" to frame.generation,
                     "sequence" to frame.sequence,
-                    "group" to frame.group,
                     "timestampNs" to frame.timestampNs,
-                    "payload" to frame.payload,
-                ))
+                )
+                when (frame) {
+                    is IncomingSysEx7 -> {
+                        record["type"] = "sysex7"
+                        record["group"] = frame.group
+                        record["payload"] = frame.payload
+                    }
+                    is IncomingUmpStream -> {
+                        record["type"] = "umpStream"
+                        record["words"] = frame.words
+                    }
+                }
+                events.success(record)
             }
         }
     }
 
-    private fun stopSysExDispatch() {
-        val inbox = sysExBridge
-        sysExBridge = null
+    private fun stopControlDispatch() {
+        val inbox = controlBridge
+        controlBridge = null
         inbox?.cancel()
-        sysExDispatchJob?.cancel()
-        sysExDispatchJob = null
+        controlDispatchJob?.cancel()
+        controlDispatchJob = null
     }
 
     private fun isValidMcuBatch(events: LongArray, isUmp: Boolean): Boolean {
@@ -993,12 +1039,18 @@ class MainActivity : FlutterActivity() {
 
         var sequence = 0L
         val forwardSysEx = SysEx7Receiver { group, payload, timestamp ->
-            val inbox = sysExBridge
+            val inbox = controlBridge
             if (inbox != null) {
                 inbox.trySend(IncomingSysEx7(generation, ++sequence, group, timestamp, payload))
             }
         }
-        val umpDecoder = if (isUmp) UmpStreamDecoder(forwardSysEx) else null
+        val umpDecoder = if (isUmp) {
+            UmpStreamDecoder(forwardSysEx, UmpStreamReceiver { word0, word1, word2, word3, timestamp ->
+                controlBridge?.trySend(
+                    IncomingUmpStream(generation, ++sequence, timestamp, intArrayOf(word0, word1, word2, word3))
+                )
+            })
+        } else null
         val byteDecoder = if (isUmp) null else Midi1StreamDecoder(forwardSysEx)
         val huiReplyPending = AtomicBoolean(false)
         val forwardVoice: (Int, Int, Long) -> Unit = voice@{ word0, word1, timestamp ->
@@ -1203,7 +1255,7 @@ class MainActivity : FlutterActivity() {
         mainThreadHandler.removeCallbacksAndMessages(null)
         huiSelection = null
         eventSink = null
-        stopSysExDispatch()
+        stopControlDispatch()
         systemEventSink = null
         coroutineScope.cancel()
         teardownMidiDeviceCallback()
