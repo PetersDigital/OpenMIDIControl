@@ -116,6 +116,10 @@ class MidiSettingsScreen extends ConsumerWidget {
                   value: MidiProtocolMode.mcu,
                   child: Text('MCU'),
                 ),
+                DropdownMenuItem(
+                  value: MidiProtocolMode.hui,
+                  child: Text('HUI'),
+                ),
               ],
               onChanged: protocol == null
                   ? null

@@ -69,7 +69,7 @@ void main() {
 
   group('MidiTransportGrid header transport wiring', () {
     testWidgets(
-      'MCU reuses the nine cells and switching back restores Generic',
+      'MCU reuses the nine cells and HUI leaves Generic assignments intact',
       (tester) async {
         const genericPlay = NotePayload(channel: 4, note: 33);
         await seedMappings({HeaderTransportRole.play: genericPlay});
@@ -95,10 +95,14 @@ void main() {
         final midi = MidiService(useBackgroundWorker: false);
         addTearDown(midi.dispose);
         final packets = <List<int>>[];
+        final huiSelections = <bool>[];
         const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(channel, (call) async {
               if (call.method == 'getMcuRouteGeneration') return 42;
+              if (call.method == 'setHuiHeartbeatEnabled') {
+                huiSelections.add(call.arguments['enabled'] as bool);
+              }
               if (call.method == 'sendMcuBatch' ||
                   call.method == 'sendMidiCCBatch') {
                 final entries = call.arguments['events'] as Int64List;
@@ -176,8 +180,19 @@ void main() {
         expect(prefs.getString(MidiProtocolModeNotifier.storageKey), 'mcu');
         await container
             .read(midiProtocolModeProvider.notifier)
+            .setMode(MidiProtocolMode.hui);
+        await tester.pumpAndSettle();
+        expect(prefs.getString(MidiProtocolModeNotifier.storageKey), 'hui');
+        expect(midi.hasMcuRoute, isFalse);
+        expect(huiSelections, [true]);
+        await tester.tap(find.bySemanticsLabel('Play'));
+        expect(packets, hasLength(9));
+
+        await container
+            .read(midiProtocolModeProvider.notifier)
             .setMode(MidiProtocolMode.generic);
         await tester.pumpAndSettle();
+        expect(huiSelections, [true, false]);
         await tester.tap(find.bySemanticsLabel('Play'));
         expect(packets.sublist(9).expand((batch) => batch), [
           0x2094217F,

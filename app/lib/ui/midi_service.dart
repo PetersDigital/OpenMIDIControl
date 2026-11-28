@@ -271,6 +271,7 @@ class MidiService {
   McuProtocolNode? _mcuProtocol;
   int _mcuSessionRequest = 0;
   bool _mcuModeRequested = false;
+  bool _huiModeRequested = false;
 
   Stream<McuFeedback> get mcuFeedback => _mcuFeedback.stream;
   bool get hasMcuRoute => _mcuProtocol != null;
@@ -439,6 +440,18 @@ class MidiService {
     } else {
       stopMcuSession();
     }
+  }
+
+  Future<void> setHuiMode(bool enabled) async {
+    if (_isDisposed || _huiModeRequested == enabled) return;
+    if (enabled) {
+      _mcuModeRequested = false;
+      stopMcuSession();
+    }
+    await _channel.invokeMethod<void>('setHuiHeartbeatEnabled', {
+      'enabled': enabled,
+    });
+    _huiModeRequested = enabled;
   }
 
   Future<bool> startMcuSession({int group = 0}) async {
@@ -782,6 +795,9 @@ class MidiService {
   }
 
   void dispose() {
+    if (_huiModeRequested) {
+      unawaited(setHuiMode(false).catchError((Object _) {}));
+    }
     _isDisposed = true;
     stopMcuSession();
     _mcuFeedback.close();

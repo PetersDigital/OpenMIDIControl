@@ -1209,8 +1209,8 @@ class _GridButtonState extends ConsumerState<_GridButton>
 
   @override
   Widget build(BuildContext context) {
-    final isMcu =
-        ref.watch(midiProtocolModeProvider).value == MidiProtocolMode.mcu;
+    final protocol = ref.watch(midiProtocolModeProvider).value;
+    final isMcu = protocol == MidiProtocolMode.mcu;
     ref.listen(midiProtocolModeProvider, (previous, next) {
       if (previous?.value != next.value && _pointer != null) setState(_release);
     });
@@ -1233,7 +1233,7 @@ class _GridButtonState extends ConsumerState<_GridButton>
       },
     );
 
-    final payload = isMcu
+    final payload = isMcu || protocol == MidiProtocolMode.hui
         ? null
         : ref.watch(
             headerTransportMappingsProvider.select((m) => m[widget.role]),

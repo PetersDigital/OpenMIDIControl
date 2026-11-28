@@ -9,7 +9,7 @@ import '../core/lifecycle/app_lifecycle_manager.dart';
 import '../core/protocol/mcu/mcu_codec.dart';
 import 'midi_service.dart';
 
-enum MidiProtocolMode { generic, mcu }
+enum MidiProtocolMode { generic, mcu, hui }
 
 final midiProtocolModeProvider =
     AsyncNotifierProvider<MidiProtocolModeNotifier, MidiProtocolMode>(
@@ -24,10 +24,15 @@ class MidiProtocolModeNotifier extends AsyncNotifier<MidiProtocolMode> {
   Future<MidiProtocolMode> build() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      if (prefs.get(storageKey) == MidiProtocolMode.mcu.name && ref.mounted) {
-        await ref.read(midiServiceProvider).setMcuMode(true);
-        return MidiProtocolMode.mcu;
+      final mode = switch (prefs.get(storageKey)) {
+        'mcu' => MidiProtocolMode.mcu,
+        'hui' => MidiProtocolMode.hui,
+        _ => MidiProtocolMode.generic,
+      };
+      if (ref.mounted && mode != MidiProtocolMode.generic) {
+        await _applyMode(mode);
       }
+      return mode;
     } on Exception {
       // A missing or unreadable preference defaults to Generic MIDI.
     }
@@ -43,14 +48,20 @@ class MidiProtocolModeNotifier extends AsyncNotifier<MidiProtocolMode> {
         throw StateError('Failed to save the MIDI protocol mode.');
       }
       if (!ref.mounted) return;
-      final applyMode = ref
-          .read(midiServiceProvider)
-          .setMcuMode(mode == MidiProtocolMode.mcu);
+      final applyMode = _applyMode(mode);
       state = AsyncData(mode);
       await applyMode;
     });
     _writes = write.catchError((Object _) {});
     return write;
+  }
+
+  Future<void> _applyMode(MidiProtocolMode mode) async {
+    final service = ref.read(midiServiceProvider);
+    await service.setHuiMode(mode == MidiProtocolMode.hui);
+    if (mode != MidiProtocolMode.hui) {
+      await service.setMcuMode(mode == MidiProtocolMode.mcu);
+    }
   }
 }
 
