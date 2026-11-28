@@ -15,6 +15,7 @@ import '../core/models/action_payload.dart';
 import '../core/models/midi_event.dart';
 import '../core/models/sysex7_frame.dart';
 import '../core/protocol/hui/hui_header_session.dart';
+import '../core/protocol/surface_detector.dart';
 import '../core/protocol/mcu/mcu_codec.dart';
 import '../core/protocol/mcu/mcu_protocol_node.dart';
 import '../core/router/midi_router.dart';
@@ -273,6 +274,11 @@ class MidiService {
   int _mcuSessionRequest = 0;
   bool _mcuModeRequested = false;
   bool _huiModeRequested = false;
+  bool _autoModeRequested = false;
+  int _autoRouteRequest = 0;
+  SurfaceDetector? _surfaceDetector;
+  DetectedSurface _appliedSurface = DetectedSurface.generic;
+  Timer? _huiSilenceTimer;
   int _huiSessionRequest = 0;
   HuiHeaderSession? _huiHeader;
   final _huiHeaderChanges = StreamController<int?>.broadcast();
@@ -390,6 +396,11 @@ class MidiService {
           if (!_isDisposed && event is Map<Object?, Object?>) {
             final frame = SysEx7Frame.fromPlatform(event);
             if (frame != null) {
+              final detector = _surfaceDetector;
+              if (detector != null) {
+                detector.observeSysEx(frame);
+                _applyDetectedSurface(detector);
+              }
               final protocol = _mcuProtocol;
               if (protocol != null &&
                   protocol.sourceId == 'android:${frame.generation}' &&
@@ -415,6 +426,10 @@ class MidiService {
         _hostConnectionController.add(true);
       }
 
+      final detector = _surfaceDetector;
+      if (detector != null && detector.sourceId == batch._sourceId) {
+        _observeAutoVoice(detector, batch);
+      }
       if (_mcuProtocol?.sourceId == batch._sourceId) {
         _mcuIngress.process('protocol', batch);
       } else if (_huiHeader case final header?
@@ -430,7 +445,10 @@ class MidiService {
     List<MidiEvent>? generic;
     final previous = header.lamps;
     for (final event in batch) {
-      if (!header.consume(event)) (generic ??= []).add(event);
+      if (!header.consume(event) &&
+          !(_surfaceDetector?.isPing(event) ?? false)) {
+        (generic ??= []).add(event);
+      }
     }
     if (header.lamps != previous) _huiHeaderChanges.add(header.lamps);
     if (generic != null) _dispatchGenericIncoming(generic);
@@ -465,6 +483,124 @@ class MidiService {
       await startMcuSession();
     } else {
       stopMcuSession();
+    }
+  }
+
+  Future<void> setAutoMode(bool enabled) async {
+    if (_isDisposed || _autoModeRequested == enabled) return;
+    _autoModeRequested = enabled;
+    if (enabled) {
+      await _startAutoRoute();
+    } else {
+      final hadHui = _appliedSurface == DetectedSurface.hui;
+      final generation = _surfaceDetector?.generation;
+      dropAutoRoute();
+      stopMcuSession();
+      stopHuiSession();
+      if (hadHui && generation != null) {
+        await _configureAutoHui(false, generation);
+      }
+    }
+  }
+
+  Future<void> _startAutoRoute() async {
+    dropAutoRoute();
+    final request = _autoRouteRequest;
+    try {
+      final route = await _channel.invokeMapMethod<String, Object?>(
+        'getSurfaceDetectionRoute',
+      );
+      if (_isDisposed || !_autoModeRequested || request != _autoRouteRequest) {
+        return;
+      }
+      final generation = route?['generation'];
+      if (generation is int && generation > 0) {
+        _surfaceDetector = SurfaceDetector(
+          generation,
+          supportsMcu: route?['supportsMcu'] == true,
+        );
+      }
+    } on PlatformException {
+      return;
+    } on MissingPluginException {
+      return;
+    }
+  }
+
+  void dropAutoRoute() {
+    _autoRouteRequest++;
+    _huiSilenceTimer?.cancel();
+    _huiSilenceTimer = null;
+    _surfaceDetector = null;
+    _appliedSurface = DetectedSurface.generic;
+  }
+
+  void _observeAutoVoice(SurfaceDetector detector, List<MidiEvent> batch) {
+    var receivedPing = false;
+    for (final event in batch) {
+      if (detector.observeVoice(event)) receivedPing = true;
+    }
+    if (!receivedPing) return;
+    _applyDetectedSurface(detector);
+    if (detector.surface == DetectedSurface.hui) {
+      _huiSilenceTimer?.cancel();
+      _huiSilenceTimer = Timer(SurfaceDetector.huiSilence, () {
+        if (!identical(_surfaceDetector, detector)) return;
+        detector.expireHui();
+        _applyDetectedSurface(detector);
+      });
+    }
+  }
+
+  void _applyDetectedSurface(SurfaceDetector detector) {
+    final next = detector.surface;
+    final previous = _appliedSurface;
+    if (next == previous) return;
+    _appliedSurface = next;
+    if (previous == DetectedSurface.hui) {
+      _huiSilenceTimer?.cancel();
+      stopHuiSession();
+      unawaited(_configureAutoHui(false, detector.generation));
+    } else if (previous == DetectedSurface.mcu) {
+      stopMcuSession();
+    }
+    switch (next) {
+      case DetectedSurface.generic:
+        break;
+      case DetectedSurface.mcu:
+        _bindMcuSession(detector.generation, 0);
+        _setMcuStatus(McuSessionStatus.hostResponding);
+      case DetectedSurface.hui:
+        unawaited(_activateAutoHui(detector));
+    }
+  }
+
+  Future<void> _activateAutoHui(SurfaceDetector detector) async {
+    final enabled = await _configureAutoHui(true, detector.generation);
+    if (_isDisposed ||
+        !identical(_surfaceDetector, detector) ||
+        detector.surface != DetectedSurface.hui) {
+      return;
+    }
+    if (enabled) {
+      _huiHeader = HuiHeaderSession(detector.generation);
+      _huiHeaderChanges.add(0);
+    } else {
+      _appliedSurface = DetectedSurface.generic;
+    }
+  }
+
+  Future<bool> _configureAutoHui(bool enabled, int generation) async {
+    try {
+      return await _channel.invokeMethod<bool>('setHuiHeartbeatEnabled', {
+            'enabled': enabled,
+            'generation': generation,
+          }) ??
+          false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
     }
   }
 
@@ -553,6 +689,11 @@ class MidiService {
         generation <= 0) {
       return false;
     }
+    _bindMcuSession(generation, group);
+    return true;
+  }
+
+  void _bindMcuSession(int generation, int group) {
     final protocol = McuProtocolNode(
       sourceId: 'android:$generation',
       group: group,
@@ -585,7 +726,6 @@ class MidiService {
     _mcuProtocol = protocol;
     _setMcuStatus(McuSessionStatus.awaitingFeedback);
     _mcuRouteChanges.add(true);
-    return true;
   }
 
   Future<int?> getMidiOutputGeneration() async {
@@ -873,6 +1013,9 @@ class MidiService {
   }
 
   void dispose() {
+    if (_autoModeRequested) {
+      unawaited(setAutoMode(false));
+    }
     if (_huiModeRequested) {
       unawaited(setHuiMode(false).catchError((Object _) {}));
     }
@@ -933,6 +1076,7 @@ class MidiService {
   }) async {
     stopMcuSession();
     stopHuiSession();
+    dropAutoRoute();
     try {
       final bool? result = await _channel.invokeMethod(
         'connectToDevice',
@@ -942,6 +1086,7 @@ class MidiService {
       if (result == true && !_isDisposed) {
         if (_mcuModeRequested) await startMcuSession();
         if (_huiModeRequested) await _startHuiSession();
+        if (_autoModeRequested) await _startAutoRoute();
       }
       return result ?? false;
     } catch (e) {
@@ -953,6 +1098,7 @@ class MidiService {
   Future<void> disconnectDevice() async {
     stopMcuSession();
     stopHuiSession();
+    dropAutoRoute();
     try {
       await _channel.invokeMethod('disconnectDevice');
     } catch (e) {
@@ -1496,6 +1642,7 @@ class ConnectedMidiDeviceNotifier extends Notifier<MidiConnectionState> {
           if (isTargetDevice) {
             service.stopMcuSession(releaseGestures: false);
             service.stopHuiSession();
+            service.dropAutoRoute();
             state = state.disconnect(connectionLost: true);
             service.vibrate(
               pattern: [0, 100, 100, 100],
@@ -1545,6 +1692,7 @@ class ConnectedMidiDeviceNotifier extends Notifier<MidiConnectionState> {
           if (state.connectedDevice != null) {
             service.stopMcuSession(releaseGestures: false);
             service.stopHuiSession();
+            service.dropAutoRoute();
             state = state.disconnect(connectionLost: true);
             service.vibrate(
               pattern: [0, 100, 100, 100],

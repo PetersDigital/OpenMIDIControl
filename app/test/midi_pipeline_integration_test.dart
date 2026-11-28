@@ -15,6 +15,96 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('EventChannel Multiplexing (Hotplug & Stream Integrations)', () {
+    test(
+      'Auto requires scoped surface evidence and falls back after HUI silence',
+      () async {
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        const midi = MethodChannel('com.petersdigital.openmidicontrol/midi');
+        const events = EventChannel(
+          'com.petersdigital.openmidicontrol/midi_events',
+        );
+        final huiCalls = <Map<Object?, Object?>>[];
+        late MockStreamHandlerEventSink native;
+        messenger.setMockStreamHandler(
+          events,
+          MockStreamHandler.inline(onListen: (_, sink) => native = sink),
+        );
+        messenger.setMockMethodCallHandler(midi, (call) async {
+          if (call.method == 'getSurfaceDetectionRoute') {
+            return {'generation': 42, 'supportsMcu': true};
+          }
+          if (call.method == 'setHuiHeartbeatEnabled') {
+            huiCalls.add(call.arguments as Map<Object?, Object?>);
+            return true;
+          }
+          return null;
+        });
+        addTearDown(() {
+          messenger.setMockStreamHandler(events, null);
+          messenger.setMockMethodCallHandler(midi, null);
+        });
+        final service = MidiService(useBackgroundWorker: false);
+        addTearDown(service.dispose);
+        final lamps = <int?>[];
+        final subscription = service.huiHeaderLamps.listen(lamps.add);
+        addTearDown(subscription.cancel);
+        Future<void> tick() => Future<void>.delayed(Duration.zero);
+        void ping(
+          int generation,
+          int ns, {
+          int word = 0x20900000,
+          int value = 0,
+        }) {
+          native.success(
+            Int64List.fromList([-2, generation, 1, word, value, ns]),
+          );
+        }
+
+        void notify(int generation, List<int> bytes, int ns) {
+          native.success({
+            'type': 'sysex7',
+            'generation': generation,
+            'sequence': 1,
+            'group': 0,
+            'timestampNs': ns,
+            'payload': Uint8List.fromList(bytes),
+          });
+        }
+
+        await tick();
+        await service.setAutoMode(true);
+        ping(42, 0);
+        ping(41, 1200000000);
+        ping(42, 2400000000, word: 0x21900000);
+        await tick();
+        expect(huiCalls, isEmpty);
+        expect(lamps, [null]);
+
+        notify(42, [0, 0, 0x66, 0x14, 0x1a, 0], 3000000000);
+        for (var i = 0; i < 3; i++) {
+          ping(42, 3100000000 + i * 1200000000);
+        }
+        await tick();
+        expect(service.mcuSessionStatus, McuSessionStatus.hostResponding);
+        expect(huiCalls, isEmpty);
+
+        notify(42, [0, 0, 0x66, 5, 0, 0x12], 6400000000);
+        ping(42, 6700000000, word: 0x40800000, value: 0x80000000);
+        await tick();
+        expect(service.hasMcuRoute, isFalse);
+        expect(huiCalls, [
+          {'enabled': true, 'generation': 42},
+        ]);
+        expect(lamps, [null, 0]);
+
+        await Future<void>.delayed(const Duration(milliseconds: 3700));
+        expect(huiCalls.last, {'enabled': false, 'generation': 42});
+        expect(lamps, [null, 0, null]);
+        await service.setAutoMode(false);
+      },
+    );
+
     test('MCU status follows only the active generation and group', () async {
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;

@@ -1221,25 +1221,34 @@ class _GridButtonState extends ConsumerState<_GridButton>
   @override
   Widget build(BuildContext context) {
     final protocol = ref.watch(midiProtocolModeProvider).value;
-    final isMcu = protocol == MidiProtocolMode.mcu;
-    final isHui = protocol == MidiProtocolMode.hui;
-    final huiLamps = isHui ? ref.watch(huiHeaderLampsProvider).value : null;
-    if (isHui) {
-      ref.listen(huiHeaderLampsProvider, (_, next) {
-        if (next.value == null && _pointer != null) setState(_release);
+    final isAuto = protocol == MidiProtocolMode.auto;
+    final mcuRoute =
+        (isAuto || protocol == MidiProtocolMode.mcu) &&
+        (ref.watch(mcuRouteActiveProvider).value ?? false);
+    final huiLamps = isAuto || protocol == MidiProtocolMode.hui
+        ? ref.watch(huiHeaderLampsProvider).value
+        : null;
+    final isMcu = mcuRoute || protocol == MidiProtocolMode.mcu;
+    final isHui = huiLamps != null || protocol == MidiProtocolMode.hui;
+    if (isHui || isAuto) {
+      ref.listen(huiHeaderLampsProvider, (previous, next) {
+        if ((previous?.value == null) != (next.value == null) &&
+            _pointer != null) {
+          setState(_release);
+        }
       });
     }
     ref.listen(midiProtocolModeProvider, (previous, next) {
       if (previous?.value != next.value && _pointer != null) setState(_release);
     });
-    final mcuReady =
-        isMcu && (ref.watch(mcuRouteActiveProvider).value ?? false);
-    if (isMcu) {
-      ref.listen(mcuRouteActiveProvider, (_, next) {
-        if (next.value == false && _pointer != null) setState(_release);
+    if (isMcu || isAuto) {
+      ref.listen(mcuRouteActiveProvider, (previous, next) {
+        if (previous?.value != next.value && _pointer != null) {
+          setState(_release);
+        }
       });
     }
-    final mcuTarget = mcuReady
+    final mcuTarget = mcuRoute
         ? McuActionPayload.transport(McuCodec.headerActions[widget.role.index])
         : null;
     ref.listen<ActionPayload?>(

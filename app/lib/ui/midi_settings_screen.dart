@@ -29,6 +29,18 @@ class MidiSettingsScreen extends ConsumerWidget {
     final mcuStatus = protocol == MidiProtocolMode.mcu
         ? ref.watch(mcuSessionStatusProvider).value
         : null;
+    final String? autoStatus;
+    if (protocol == MidiProtocolMode.auto) {
+      final mcuDetected = ref.watch(mcuRouteActiveProvider).value == true;
+      final huiDetected = ref.watch(huiHeaderLampsProvider).value != null;
+      autoStatus = mcuDetected
+          ? 'Auto detected MCU'
+          : huiDetected
+          ? 'Auto detected HUI'
+          : 'Auto listening · Generic MIDI';
+    } else {
+      autoStatus = null;
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -104,7 +116,9 @@ class MidiSettingsScreen extends ConsumerWidget {
                     McuSessionStatus.hostResponding => 'MCU host responding',
                     _ => 'Connect a compatible bidirectional MIDI port',
                   })
-                : null,
+                : autoStatus == null
+                ? null
+                : Text(autoStatus),
             trailing: DropdownButton<MidiProtocolMode>(
               value: protocol,
               items: const [
@@ -119,6 +133,10 @@ class MidiSettingsScreen extends ConsumerWidget {
                 DropdownMenuItem(
                   value: MidiProtocolMode.hui,
                   child: Text('HUI'),
+                ),
+                DropdownMenuItem(
+                  value: MidiProtocolMode.auto,
+                  child: Text('Auto'),
                 ),
               ],
               onChanged: protocol == null

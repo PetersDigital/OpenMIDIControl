@@ -9,7 +9,7 @@ import '../core/lifecycle/app_lifecycle_manager.dart';
 import '../core/protocol/mcu/mcu_codec.dart';
 import 'midi_service.dart';
 
-enum MidiProtocolMode { generic, mcu, hui }
+enum MidiProtocolMode { generic, mcu, hui, auto }
 
 final midiProtocolModeProvider =
     AsyncNotifierProvider<MidiProtocolModeNotifier, MidiProtocolMode>(
@@ -27,6 +27,7 @@ class MidiProtocolModeNotifier extends AsyncNotifier<MidiProtocolMode> {
       final mode = switch (prefs.get(storageKey)) {
         'mcu' => MidiProtocolMode.mcu,
         'hui' => MidiProtocolMode.hui,
+        'auto' => MidiProtocolMode.auto,
         _ => MidiProtocolMode.generic,
       };
       if (ref.mounted && mode != MidiProtocolMode.generic) {
@@ -58,6 +59,13 @@ class MidiProtocolModeNotifier extends AsyncNotifier<MidiProtocolMode> {
 
   Future<void> _applyMode(MidiProtocolMode mode) async {
     final service = ref.read(midiServiceProvider);
+    if (mode == MidiProtocolMode.auto) {
+      await service.setHuiMode(false);
+      await service.setMcuMode(false);
+      await service.setAutoMode(true);
+      return;
+    }
+    await service.setAutoMode(false);
     await service.setHuiMode(mode == MidiProtocolMode.hui);
     if (mode != MidiProtocolMode.hui) {
       await service.setMcuMode(mode == MidiProtocolMode.mcu);
