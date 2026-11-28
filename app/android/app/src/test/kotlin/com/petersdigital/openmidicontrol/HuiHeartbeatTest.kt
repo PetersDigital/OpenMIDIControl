@@ -13,6 +13,8 @@ class HuiHeartbeatTest {
     fun repliesToTheCapturedByteStreamAndUmpForms() {
         assertArrayEquals(bytes(0x90, 0, 0x7f), HuiHeartbeat.replyFor(0x20900000, 0, ump = false))
         assertArrayEquals(bytes(0x20, 0x90, 0, 0x7f), HuiHeartbeat.replyFor(0x20900000, 0, ump = true))
+        assertArrayEquals(bytes(0x90, 0, 0x7f), HuiHeartbeat.replyFor(0x20800040, 0, ump = false))
+        assertArrayEquals(bytes(0x20, 0x90, 0, 0x7f), HuiHeartbeat.replyFor(0x20800040, 0, ump = true))
         assertArrayEquals(
             bytes(0x40, 0x90, 0, 0, 0xff, 0xff, 0, 0),
             HuiHeartbeat.replyFor(0x40800000, 0x80000000.toInt(), ump = true)
@@ -22,6 +24,10 @@ class HuiHeartbeatTest {
     @Test
     fun ignoresOrdinaryReleasesEchoesAndOtherGroups() {
         assertNull(HuiHeartbeat.replyFor(0x20800000, 0, ump = true))
+        assertNull(HuiHeartbeat.replyFor(0x20800041, 0, ump = false))
+        assertNull(HuiHeartbeat.replyFor(0x20800140, 0, ump = false))
+        assertNull(HuiHeartbeat.replyFor(0x20810040, 0, ump = false))
+        assertNull(HuiHeartbeat.replyFor(0x21800040, 0, ump = true))
         assertNull(HuiHeartbeat.replyFor(0x2090007f, 0, ump = false))
         assertNull(HuiHeartbeat.replyFor(0x20900100, 0, ump = false))
         assertNull(HuiHeartbeat.replyFor(0x20910000, 0, ump = false))

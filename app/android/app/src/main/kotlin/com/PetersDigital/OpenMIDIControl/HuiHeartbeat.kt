@@ -11,7 +11,9 @@ internal object HuiHeartbeat {
     // The selected HUI route uses group 0. Match before Note On/zero normalization.
     fun replyFor(word0: Int, word1: Int, ump: Boolean): ByteArray? =
         when {
-            word0 == 0x20900000 && word1 == 0 -> if (ump) midi1UmpReply else byteReply
+            // MIDI 2.0 release velocity 0x8000 downscales to MIDI 1.0 velocity 0x40.
+            (word0 == 0x20900000 || word0 == 0x20800040) && word1 == 0 ->
+                if (ump) midi1UmpReply else byteReply
             ump && word0 == 0x40800000 && word1 == 0x80000000.toInt() -> midi2UmpReply
             else -> null
         }
