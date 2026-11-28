@@ -460,6 +460,32 @@ class MainActivity : FlutterActivity() {
                     huiSelection = if (enabled) huiSelection ?: Any() else null
                     result.success(true)
                 }
+                "getHuiRouteGeneration" -> {
+                    val host = hostMidiBackend
+                    result.success(
+                        if (huiSelection != null && host?.inputPort != null && host.outputPort != null) {
+                            activeSessions[host.portId]?.generation
+                        } else null
+                    )
+                }
+                "tapHuiHeader" -> {
+                    val host = hostMidiBackend
+                    val generation = call.argument<Number>("generation")?.toLong()
+                    val zone = call.argument<Int>("zone")
+                    val port = call.argument<Int>("port")
+                    if (huiSelection == null || host?.inputPort == null || host.outputPort == null ||
+                        generation == null || activeSessions[host.portId]?.generation != generation
+                    ) {
+                        result.error("HUI_ROUTE_CHANGED", "The selected HUI route is unavailable", null)
+                    } else {
+                        val message = if (zone != null && port != null) HuiHeader.encodeTap(zone, port, host.isUmp) else null
+                        if (message == null) {
+                            result.error("INVALID_ARGUMENT", "Invalid HUI header address", null)
+                        } else {
+                            result.success(host.trySend(message, 0, message.size, System.nanoTime()))
+                        }
+                    }
+                }
                 "getMidiOutputGeneration" -> {
                     val host = hostMidiBackend
                     result.success(if (host?.inputPort != null) activeSessions[host.portId]?.generation else null)
