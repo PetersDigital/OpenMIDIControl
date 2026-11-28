@@ -33,6 +33,7 @@ import io.flutter.plugin.common.MethodChannel
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -53,6 +54,7 @@ class MainActivity : FlutterActivity() {
 
     // Abstracted Host and Peripheral Backends
     private var hostMidiBackend: NativeAndroidMidiBackend? = null
+    @Volatile private var huiSelection: Any? = null
     private var peripheralMidiBackend: MidiPortBackend? = null
 
     private var eventSink: EventChannel.EventSink? = null
@@ -452,6 +454,11 @@ class MainActivity : FlutterActivity() {
                     } else {
                         result.error("INVALID_ARGUMENT", "Events batch is required", null)
                     }
+                }
+                "setHuiHeartbeatEnabled" -> {
+                    val enabled = call.argument<Boolean>("enabled") == true
+                    huiSelection = if (enabled) huiSelection ?: Any() else null
+                    result.success(true)
                 }
                 "getMidiOutputGeneration" -> {
                     val host = hostMidiBackend
@@ -940,7 +947,33 @@ class MainActivity : FlutterActivity() {
         }
         val umpDecoder = if (isUmp) UmpStreamDecoder(forwardSysEx) else null
         val byteDecoder = if (isUmp) null else Midi1StreamDecoder(forwardSysEx)
-        val forwardVoice: (Int, Int, Long) -> Unit = { word0, word1, timestamp ->
+        val huiReplyPending = AtomicBoolean(false)
+        val forwardVoice: (Int, Int, Long) -> Unit = voice@{ word0, word1, timestamp ->
+            val selection = huiSelection
+            if (selection != null && backend.inputPort != null &&
+                activeSessions[backendId]?.generation == generation
+            ) {
+                val reply = HuiHeartbeat.replyFor(word0, word1, isUmp)
+                if (reply != null) {
+                    if (huiReplyPending.compareAndSet(false, true)) {
+                        val arrivalNs = System.nanoTime()
+                        coroutineScope.launch(Dispatchers.IO) {
+                            try {
+                                val nowNs = System.nanoTime()
+                                if (huiSelection === selection &&
+                                    activeSessions[backendId]?.generation == generation &&
+                                    HuiHeartbeat.canReply(arrivalNs, nowNs)
+                                ) {
+                                    backend.trySend(reply, 0, reply.size, nowNs)
+                                }
+                            } finally {
+                                huiReplyPending.set(false)
+                            }
+                        }
+                    }
+                    return@voice
+                }
+            }
             MidiParser.processChannelVoice(
                 word0, word1, timestamp, false, portBuffer, suppressionWindowNs, lastSentTime
             )
@@ -1115,6 +1148,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         mainThreadHandler.removeCallbacksAndMessages(null)
+        huiSelection = null
         eventSink = null
         stopSysExDispatch()
         systemEventSink = null
