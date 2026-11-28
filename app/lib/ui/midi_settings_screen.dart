@@ -106,6 +106,28 @@ class MidiSettingsScreen extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 8),
+          if (ref.watch(midiServiceProvider).midiCiDiscoveryAvailable)
+            ListTile(
+              title: const Text('Discover MIDI-CI peers'),
+              enabled: connectedDevice != null,
+              onTap: connectedDevice == null
+                  ? null
+                  : () async {
+                      final peers = await ref
+                          .read(midiServiceProvider)
+                          .discoverMidiCiPeers();
+                      if (!context.mounted) return;
+                      final message = switch (peers?.length) {
+                        null => 'MIDI-CI discovery unavailable',
+                        0 => 'No MIDI-CI peers responded',
+                        1 => 'One MIDI-CI peer responded',
+                        final int count => '$count MIDI-CI peers responded',
+                      };
+                      ScaffoldMessenger.of(
+                        context,
+                      ).showSnackBar(SnackBar(content: Text(message)));
+                    },
+            ),
           ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 4),
             title: const Text('MIDI protocol'),
