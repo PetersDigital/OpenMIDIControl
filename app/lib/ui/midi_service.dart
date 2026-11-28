@@ -14,6 +14,7 @@ import '../core/models/control_state.dart';
 import '../core/models/action_payload.dart';
 import '../core/models/midi_event.dart';
 import '../core/models/sysex7_frame.dart';
+import '../core/models/ump_stream_frame.dart';
 import '../core/protocol/hui/hui_header_session.dart';
 import '../core/protocol/midi_ci/midi_ci_codec.dart';
 import '../core/protocol/midi_ci/midi_ci_discovery_session.dart';
@@ -332,6 +333,8 @@ class MidiService {
   late final Stream<List<MidiEvent>> midiEventsStream;
   final _sysEx7Controller = StreamController<SysEx7Frame>.broadcast();
   Stream<SysEx7Frame> get sysEx7Frames => _sysEx7Controller.stream;
+  final _umpStreamController = StreamController<UmpStreamFrame>.broadcast();
+  Stream<UmpStreamFrame> get umpStreamFrames => _umpStreamController.stream;
   final _midiCiIdentity = midiCiBuildIdentity();
   MidiCiDiscoverySession? _midiCiSession;
   int _midiCiRouteRequest = 0;
@@ -427,6 +430,8 @@ class MidiService {
               }
               _sysEx7Controller.add(frame);
             }
+            final streamFrame = UmpStreamFrame.fromPlatform(event);
+            if (streamFrame != null) _umpStreamController.add(streamFrame);
           }
           return event;
         })
@@ -785,6 +790,35 @@ class MidiService {
     }
   }
 
+  Future<int?> getUmpStreamRouteGeneration() async {
+    if (_isDisposed) return null;
+    try {
+      final generation = await _channel.invokeMethod<int>(
+        'getUmpStreamRouteGeneration',
+      );
+      return !_isDisposed ? generation : null;
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  Future<bool> sendUmpStream(int generation, UmpStreamPacket packet) async {
+    if (_isDisposed || generation <= 0 || !packet.isValid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('sendUmpStream', {
+            'generation': generation,
+            'packet': packet.toBytes(),
+          }) ??
+          false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   Future<void> _refreshMidiCiSession() async {
     final identity = _midiCiIdentity;
     if (identity == null) return;
@@ -1115,6 +1149,7 @@ class MidiService {
     _initTimer?.cancel();
     _rawStreamSubscription?.cancel();
     _sysEx7Controller.close();
+    _umpStreamController.close();
     _incomingFallbackSink?.dispose();
     _workerReceivePortSubscription?.cancel();
     _uiStateController.close();
