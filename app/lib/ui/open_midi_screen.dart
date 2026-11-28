@@ -20,6 +20,7 @@ import 'midi_service.dart';
 import 'midi_settings_state.dart'
     show
         MidiProtocolMode,
+        huiHeaderLampsProvider,
         mcuLampLitProvider,
         mcuRouteActiveProvider,
         midiProtocolModeProvider;
@@ -1184,23 +1185,33 @@ class _GridButtonState extends ConsumerState<_GridButton>
     if (payload != null) _gate.press(ref.read(midiServiceProvider), payload);
   }
 
-  void _handlePointerUp(PointerEvent event, McuActionPayload? mcuTarget) {
+  void _handlePointerUp(
+    PointerEvent event,
+    McuActionPayload? mcuTarget, {
+    bool huiReady = false,
+  }) {
     if (event.pointer != _pointer) return;
     setState(_release);
     final bounds = context.size;
     if (event is PointerUpEvent &&
-        mcuTarget != null &&
+        (mcuTarget != null || huiReady) &&
         bounds != null &&
         (Offset.zero & bounds).contains(event.localPosition)) {
-      ref.read(midiServiceProvider).tapMcuSwitch(mcuTarget);
+      _activate(null, mcuTarget, huiReady: huiReady);
     }
   }
 
-  void _activate(ActionPayload? payload, McuActionPayload? mcuTarget) {
+  void _activate(
+    ActionPayload? payload,
+    McuActionPayload? mcuTarget, {
+    bool huiReady = false,
+  }) {
     if (_pointer != null) return;
     final midi = ref.read(midiServiceProvider);
     if (mcuTarget != null) {
       midi.tapMcuSwitch(mcuTarget);
+    } else if (huiReady) {
+      unawaited(midi.tapHuiHeader(widget.role.index));
     } else if (payload != null) {
       _gate.press(midi, payload);
       _gate.release();
@@ -1211,6 +1222,13 @@ class _GridButtonState extends ConsumerState<_GridButton>
   Widget build(BuildContext context) {
     final protocol = ref.watch(midiProtocolModeProvider).value;
     final isMcu = protocol == MidiProtocolMode.mcu;
+    final isHui = protocol == MidiProtocolMode.hui;
+    final huiLamps = isHui ? ref.watch(huiHeaderLampsProvider).value : null;
+    if (isHui) {
+      ref.listen(huiHeaderLampsProvider, (_, next) {
+        if (next.value == null && _pointer != null) setState(_release);
+      });
+    }
     ref.listen(midiProtocolModeProvider, (previous, next) {
       if (previous?.value != next.value && _pointer != null) setState(_release);
     });
@@ -1233,15 +1251,20 @@ class _GridButtonState extends ConsumerState<_GridButton>
       },
     );
 
-    final payload = isMcu || protocol == MidiProtocolMode.hui
+    final payload = isMcu || isHui
         ? null
         : ref.watch(
             headerTransportMappingsProvider.select((m) => m[widget.role]),
           );
     final address = HeaderTransportMappingsNotifier.feedbackAddress(payload);
-    final enabled = mcuTarget != null || (address != null && payload != null);
+    final enabled =
+        mcuTarget != null ||
+        huiLamps != null ||
+        (address != null && payload != null);
     final isLit = mcuTarget != null
         ? ref.watch(mcuLampLitProvider(McuCodec.switchNote(mcuTarget)))
+        : huiLamps != null
+        ? (huiLamps & (1 << widget.role.index)) != 0
         : address != null &&
               ref.watch(
                 controlStateProvider.select(
@@ -1291,7 +1314,9 @@ class _GridButtonState extends ConsumerState<_GridButton>
       label: widget.role.label,
       enabled: enabled,
       selected: isLit,
-      onTap: enabled ? () => _activate(payload, mcuTarget) : null,
+      onTap: enabled
+          ? () => _activate(payload, mcuTarget, huiReady: huiLamps != null)
+          : null,
       child: ExcludeSemantics(
         child: RepaintBoundary(
           child: Listener(
@@ -1299,7 +1324,8 @@ class _GridButtonState extends ConsumerState<_GridButton>
             onPointerDown: enabled
                 ? (event) => _handlePointerDown(event, payload)
                 : null,
-            onPointerUp: (event) => _handlePointerUp(event, mcuTarget),
+            onPointerUp: (event) =>
+                _handlePointerUp(event, mcuTarget, huiReady: huiLamps != null),
             onPointerCancel: (event) => _handlePointerUp(event, null),
             child: LayoutBuilder(
               builder: (context, constraints) {

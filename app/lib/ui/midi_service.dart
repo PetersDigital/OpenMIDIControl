@@ -14,6 +14,7 @@ import '../core/models/control_state.dart';
 import '../core/models/action_payload.dart';
 import '../core/models/midi_event.dart';
 import '../core/models/sysex7_frame.dart';
+import '../core/protocol/hui/hui_header_session.dart';
 import '../core/protocol/mcu/mcu_codec.dart';
 import '../core/protocol/mcu/mcu_protocol_node.dart';
 import '../core/router/midi_router.dart';
@@ -272,6 +273,18 @@ class MidiService {
   int _mcuSessionRequest = 0;
   bool _mcuModeRequested = false;
   bool _huiModeRequested = false;
+  int _huiSessionRequest = 0;
+  HuiHeaderSession? _huiHeader;
+  final _huiHeaderChanges = StreamController<int?>.broadcast();
+
+  Stream<int?> get huiHeaderLamps => Stream.multi((listener) {
+    final subscription = _huiHeaderChanges.stream.listen(
+      listener.addSync,
+      onDone: listener.closeSync,
+    );
+    listener.onCancel = subscription.cancel;
+    listener.addSync(_huiHeader?.lamps);
+  });
 
   Stream<McuFeedback> get mcuFeedback => _mcuFeedback.stream;
   bool get hasMcuRoute => _mcuProtocol != null;
@@ -404,10 +417,23 @@ class MidiService {
 
       if (_mcuProtocol?.sourceId == batch._sourceId) {
         _mcuIngress.process('protocol', batch);
+      } else if (_huiHeader case final header?
+          when header.sourceId == batch._sourceId) {
+        _dispatchHuiIncoming(header, batch);
       } else {
         _dispatchGenericIncoming(batch);
       }
     });
+  }
+
+  void _dispatchHuiIncoming(HuiHeaderSession header, List<MidiEvent> batch) {
+    List<MidiEvent>? generic;
+    final previous = header.lamps;
+    for (final event in batch) {
+      if (!header.consume(event)) (generic ??= []).add(event);
+    }
+    if (header.lamps != previous) _huiHeaderChanges.add(header.lamps);
+    if (generic != null) _dispatchGenericIncoming(generic);
   }
 
   void _dispatchGenericIncoming(List<MidiEvent> events) {
@@ -447,11 +473,63 @@ class MidiService {
     if (enabled) {
       _mcuModeRequested = false;
       stopMcuSession();
+    } else {
+      stopHuiSession();
     }
     await _channel.invokeMethod<void>('setHuiHeartbeatEnabled', {
       'enabled': enabled,
     });
     _huiModeRequested = enabled;
+    if (enabled && !_isDisposed) await _startHuiSession();
+  }
+
+  Future<void> _startHuiSession() async {
+    stopHuiSession();
+    final request = _huiSessionRequest;
+    try {
+      final generation = await _channel.invokeMethod<int>(
+        'getHuiRouteGeneration',
+      );
+      if (_isDisposed ||
+          !_huiModeRequested ||
+          request != _huiSessionRequest ||
+          generation == null ||
+          generation <= 0) {
+        return;
+      }
+      _huiHeader = HuiHeaderSession(generation);
+      _huiHeaderChanges.add(0);
+    } on PlatformException {
+      return;
+    } on MissingPluginException {
+      return;
+    }
+  }
+
+  void stopHuiSession() {
+    _huiSessionRequest++;
+    if (_huiHeader != null) {
+      _huiHeader = null;
+      _huiHeaderChanges.add(null);
+    }
+  }
+
+  Future<bool> tapHuiHeader(int index) async {
+    final header = _huiHeader;
+    if (header == null) return false;
+    final address = HuiHeaderSession.addresses[index];
+    try {
+      return await _channel.invokeMethod<bool>('tapHuiHeader', {
+            'generation': header.generation,
+            'zone': address.zone,
+            'port': address.port,
+          }) ??
+          false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
   }
 
   Future<bool> startMcuSession({int group = 0}) async {
@@ -800,6 +878,8 @@ class MidiService {
     }
     _isDisposed = true;
     stopMcuSession();
+    stopHuiSession();
+    _huiHeaderChanges.close();
     _mcuFeedback.close();
     _mcuRouteChanges.close();
     _mcuStatusChanges.close();
@@ -852,14 +932,16 @@ class MidiService {
     int? outputPort,
   }) async {
     stopMcuSession();
+    stopHuiSession();
     try {
       final bool? result = await _channel.invokeMethod(
         'connectToDevice',
         {'id': id, 'inputPort': inputPort, 'outputPort': outputPort}
           ..removeWhere((key, value) => value == null),
       );
-      if (result == true && _mcuModeRequested && !_isDisposed) {
-        await startMcuSession();
+      if (result == true && !_isDisposed) {
+        if (_mcuModeRequested) await startMcuSession();
+        if (_huiModeRequested) await _startHuiSession();
       }
       return result ?? false;
     } catch (e) {
@@ -870,6 +952,7 @@ class MidiService {
 
   Future<void> disconnectDevice() async {
     stopMcuSession();
+    stopHuiSession();
     try {
       await _channel.invokeMethod('disconnectDevice');
     } catch (e) {
@@ -1412,6 +1495,7 @@ class ConnectedMidiDeviceNotifier extends Notifier<MidiConnectionState> {
           final isTargetDevice = id == null || state.connectedDevice?.id == id;
           if (isTargetDevice) {
             service.stopMcuSession(releaseGestures: false);
+            service.stopHuiSession();
             state = state.disconnect(connectionLost: true);
             service.vibrate(
               pattern: [0, 100, 100, 100],
@@ -1460,6 +1544,7 @@ class ConnectedMidiDeviceNotifier extends Notifier<MidiConnectionState> {
           // This prevents the overlay from appearing on every app launch when no device is present.
           if (state.connectedDevice != null) {
             service.stopMcuSession(releaseGestures: false);
+            service.stopHuiSession();
             state = state.disconnect(connectionLost: true);
             service.vibrate(
               pattern: [0, 100, 100, 100],
