@@ -18,6 +18,7 @@ import '../core/models/ump_stream_frame.dart';
 import '../core/protocol/hui/hui_header_session.dart';
 import '../core/protocol/midi_ci/midi_ci_codec.dart';
 import '../core/protocol/midi_ci/midi_ci_discovery_session.dart';
+import '../core/protocol/ump/ump_endpoint_session.dart';
 import '../core/protocol/surface_detector.dart';
 import '../core/protocol/mcu/mcu_codec.dart';
 import '../core/protocol/mcu/mcu_protocol_node.dart';
@@ -27,6 +28,16 @@ import '../core/router/nodes/split_node.dart';
 import '../core/router/nodes/ui_state_sink_node.dart';
 import 'midi_settings_state.dart'
     show manualPortSelectionProvider, usbModeProvider, UsbMode;
+
+typedef MidiRouteStatus = ({
+  String transport,
+  bool isUmp,
+  UmpMidiProtocol protocol,
+  UmpMidiProtocol? peerProtocol,
+  UmpDiscoveryStatus? discovery,
+  String? endpointName,
+  int? functionBlockCount,
+});
 
 class _LazyMidiEventList extends ListBase<MidiEvent> {
   final Int64List _data;
@@ -335,6 +346,20 @@ class MidiService {
   Stream<SysEx7Frame> get sysEx7Frames => _sysEx7Controller.stream;
   final _umpStreamController = StreamController<UmpStreamFrame>.broadcast();
   Stream<UmpStreamFrame> get umpStreamFrames => _umpStreamController.stream;
+  final _midiRouteChanges = StreamController<MidiRouteStatus?>.broadcast();
+  MidiRouteStatus? _midiRouteStatus;
+  Stream<MidiRouteStatus?> watchMidiRoute() => Stream.multi((controller) {
+    final subscription = _midiRouteChanges.stream.listen(
+      controller.addSync,
+      onDone: controller.closeSync,
+    );
+    controller.onCancel = subscription.cancel;
+    controller.addSync(_midiRouteStatus);
+  });
+
+  UmpEndpointSession? _umpEndpoint;
+  Timer? _umpDiscoveryTimer;
+  int _midiRouteRequest = 0;
   final _midiCiIdentity = midiCiBuildIdentity();
   MidiCiDiscoverySession? _midiCiSession;
   int _midiCiRouteRequest = 0;
@@ -431,7 +456,10 @@ class MidiService {
               _sysEx7Controller.add(frame);
             }
             final streamFrame = UmpStreamFrame.fromPlatform(event);
-            if (streamFrame != null) _umpStreamController.add(streamFrame);
+            if (streamFrame != null) {
+              _observeUmpEndpoint(streamFrame);
+              _umpStreamController.add(streamFrame);
+            }
           }
           return event;
         })
@@ -819,6 +847,109 @@ class MidiService {
     }
   }
 
+  Future<void> _startMidiRouteStatus(int request) async {
+    try {
+      final route = await _channel.invokeMapMethod<String, Object?>(
+        'getMidiRouteStatus',
+      );
+      final generation = route?['generation'];
+      final transport = route?['transport'];
+      final isUmp = route?['isUmp'];
+      if (_isDisposed ||
+          request != _midiRouteRequest ||
+          generation is! int ||
+          generation <= 0 ||
+          transport is! String ||
+          isUmp is! bool) {
+        return;
+      }
+      final session = isUmp && route?['bidirectional'] == true
+          ? UmpEndpointSession(
+              generation,
+              canConfigure: route?['canConfigure'] == true,
+            )
+          : null;
+      _umpEndpoint = session;
+      _publishMidiRoute((
+        transport: transport,
+        isUmp: isUmp,
+        protocol: route?['midi2'] == true
+            ? UmpMidiProtocol.midi2
+            : UmpMidiProtocol.midi1,
+        peerProtocol: null,
+        discovery: session?.status,
+        endpointName: null,
+        functionBlockCount: null,
+      ));
+      if (session == null) return;
+      _umpDiscoveryTimer = Timer(const Duration(seconds: 2), () {
+        _finishUmpDiscovery(session);
+      });
+      if (!await sendUmpStream(generation, UmpEndpointSession.discovery)) {
+        _finishUmpDiscovery(session);
+      }
+    } on PlatformException {
+      return;
+    } on MissingPluginException {
+      return;
+    }
+  }
+
+  void _finishUmpDiscovery(UmpEndpointSession session) {
+    if (!identical(session, _umpEndpoint)) return;
+    _umpDiscoveryTimer?.cancel();
+    _umpDiscoveryTimer = null;
+    session.discoveryTimedOut();
+    _publishUmpEndpoint(session);
+  }
+
+  void _observeUmpEndpoint(UmpStreamFrame frame) {
+    final session = _umpEndpoint;
+    final route = _midiRouteStatus;
+    if (session == null ||
+        route == null ||
+        session.generation != frame.generation) {
+      return;
+    }
+    if (session.receive(frame)) {
+      unawaited(
+        sendUmpStream(session.generation, UmpEndpointSession.blockDiscovery),
+      );
+    }
+    final configuration = session.requestWithoutJr(route.protocol);
+    if (configuration != null) {
+      unawaited(sendUmpStream(session.generation, configuration));
+    }
+    _publishUmpEndpoint(session);
+  }
+
+  void _publishUmpEndpoint(UmpEndpointSession session) {
+    final route = _midiRouteStatus!;
+    _publishMidiRoute((
+      transport: route.transport,
+      isUmp: route.isUmp,
+      protocol: route.protocol,
+      peerProtocol: session.configuration?.protocol,
+      discovery: session.status,
+      endpointName: session.name,
+      functionBlockCount: session.info?.blockCount,
+    ));
+  }
+
+  void _publishMidiRoute(MidiRouteStatus? status) {
+    if (_midiRouteStatus == status) return;
+    _midiRouteStatus = status;
+    _midiRouteChanges.add(status);
+  }
+
+  void dropMidiRouteStatus() {
+    _midiRouteRequest++;
+    _umpEndpoint = null;
+    _umpDiscoveryTimer?.cancel();
+    _umpDiscoveryTimer = null;
+    _publishMidiRoute(null);
+  }
+
   Future<void> _refreshMidiCiSession() async {
     final identity = _midiCiIdentity;
     if (identity == null) return;
@@ -1139,6 +1270,7 @@ class MidiService {
       unawaited(setHuiMode(false).catchError((Object _) {}));
     }
     _isDisposed = true;
+    dropMidiRouteStatus();
     dropMidiCiSession();
     stopMcuSession();
     stopHuiSession();
@@ -1150,6 +1282,7 @@ class MidiService {
     _rawStreamSubscription?.cancel();
     _sysEx7Controller.close();
     _umpStreamController.close();
+    _midiRouteChanges.close();
     _incomingFallbackSink?.dispose();
     _workerReceivePortSubscription?.cancel();
     _uiStateController.close();
@@ -1199,6 +1332,8 @@ class MidiService {
     stopHuiSession();
     dropAutoRoute();
     dropMidiCiSession();
+    dropMidiRouteStatus();
+    final routeRequest = _midiRouteRequest;
     try {
       final bool? result = await _channel.invokeMethod(
         'connectToDevice',
@@ -1206,6 +1341,7 @@ class MidiService {
           ..removeWhere((key, value) => value == null),
       );
       if (result == true && !_isDisposed) {
+        unawaited(_startMidiRouteStatus(routeRequest));
         if (_mcuModeRequested) await startMcuSession();
         if (_huiModeRequested) await _startHuiSession();
         if (_autoModeRequested) await _startAutoRoute();
@@ -1223,6 +1359,7 @@ class MidiService {
     stopHuiSession();
     dropAutoRoute();
     dropMidiCiSession();
+    dropMidiRouteStatus();
     try {
       await _channel.invokeMethod('disconnectDevice');
     } catch (e) {
@@ -1768,6 +1905,7 @@ class ConnectedMidiDeviceNotifier extends Notifier<MidiConnectionState> {
             service.stopHuiSession();
             service.dropAutoRoute();
             service.dropMidiCiSession();
+            service.dropMidiRouteStatus();
             state = state.disconnect(connectionLost: true);
             service.vibrate(
               pattern: [0, 100, 100, 100],
@@ -1819,6 +1957,7 @@ class ConnectedMidiDeviceNotifier extends Notifier<MidiConnectionState> {
             service.stopHuiSession();
             service.dropAutoRoute();
             service.dropMidiCiSession();
+            service.dropMidiRouteStatus();
             state = state.disconnect(connectionLost: true);
             service.vibrate(
               pattern: [0, 100, 100, 100],
