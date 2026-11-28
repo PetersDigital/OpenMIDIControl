@@ -54,7 +54,12 @@ class MainActivity : FlutterActivity() {
 
     // Abstracted Host and Peripheral Backends
     private var hostMidiBackend: NativeAndroidMidiBackend? = null
-    @Volatile private var huiSelection: Any? = null
+    private class HuiSelection(val generation: Long?) {
+        fun matches(routeGeneration: Long?) =
+            routeGeneration != null && (generation == null || generation == routeGeneration)
+    }
+
+    @Volatile private var huiSelection: HuiSelection? = null
     private var peripheralMidiBackend: MidiPortBackend? = null
 
     private var eventSink: EventChannel.EventSink? = null
@@ -457,23 +462,45 @@ class MainActivity : FlutterActivity() {
                 }
                 "setHuiHeartbeatEnabled" -> {
                     val enabled = call.argument<Boolean>("enabled") == true
-                    huiSelection = if (enabled) huiSelection ?: Any() else null
-                    result.success(true)
+                    val requested = call.argument<Number>("generation")?.toLong()
+                    val host = hostMidiBackend
+                    if (enabled && requested != null &&
+                        (host?.inputPort == null || host.outputPort == null ||
+                            activeSessions[host.portId]?.generation != requested)
+                    ) {
+                        result.success(false)
+                    } else {
+                        if (!enabled) {
+                            if (requested == null || huiSelection?.generation == requested) {
+                                huiSelection = null
+                            }
+                        } else if (huiSelection == null || huiSelection?.generation != requested) {
+                            huiSelection = HuiSelection(requested)
+                        }
+                        result.success(true)
+                    }
+                }
+                "getSurfaceDetectionRoute" -> {
+                    val host = hostMidiBackend
+                    val generation = host?.portId?.let(activeSessions::get)?.generation
+                    result.success(
+                        if (host?.inputPort != null && host.outputPort != null && generation != null) {
+                            mapOf("generation" to generation, "supportsMcu" to !host.supportsMidi2)
+                        } else null
+                    )
                 }
                 "getHuiRouteGeneration" -> {
                     val host = hostMidiBackend
-                    result.success(
-                        if (huiSelection != null && host?.inputPort != null && host.outputPort != null) {
-                            activeSessions[host.portId]?.generation
-                        } else null
-                    )
+                    val generation = host?.portId?.let(activeSessions::get)?.generation
+                    result.success(if (host?.inputPort != null && host.outputPort != null &&
+                        huiSelection?.matches(generation) == true) generation else null)
                 }
                 "tapHuiHeader" -> {
                     val host = hostMidiBackend
                     val generation = call.argument<Number>("generation")?.toLong()
                     val zone = call.argument<Int>("zone")
                     val port = call.argument<Int>("port")
-                    if (huiSelection == null || host?.inputPort == null || host.outputPort == null ||
+                    if (huiSelection?.matches(generation) != true || host?.inputPort == null || host.outputPort == null ||
                         generation == null || activeSessions[host.portId]?.generation != generation
                     ) {
                         result.error("HUI_ROUTE_CHANGED", "The selected HUI route is unavailable", null)
@@ -976,7 +1003,7 @@ class MainActivity : FlutterActivity() {
         val huiReplyPending = AtomicBoolean(false)
         val forwardVoice: (Int, Int, Long) -> Unit = voice@{ word0, word1, timestamp ->
             val selection = huiSelection
-            if (selection != null && backend.inputPort != null &&
+            if (selection != null && selection.matches(generation) && backend.inputPort != null &&
                 activeSessions[backendId]?.generation == generation
             ) {
                 val reply = HuiHeartbeat.replyFor(word0, word1, isUmp)
@@ -997,7 +1024,7 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
-                    return@voice
+                    if (selection.generation == null) return@voice
                 }
             }
             MidiParser.processChannelVoice(
