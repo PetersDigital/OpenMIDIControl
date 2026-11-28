@@ -58,6 +58,12 @@ final mcuRouteActiveProvider = StreamProvider.autoDispose<bool>((ref) {
   return ref.watch(midiServiceProvider).mcuRouteChanges;
 });
 
+final mcuSessionStatusProvider = StreamProvider.autoDispose<McuSessionStatus>((
+  ref,
+) {
+  return ref.watch(midiServiceProvider).mcuSessionStatusChanges;
+});
+
 final mcuLampProvider = StreamProvider.autoDispose.family<McuLampState?, int>((
   ref,
   note,

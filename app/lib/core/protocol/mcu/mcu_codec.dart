@@ -51,6 +51,17 @@ abstract final class McuCodec {
   static const _vPotRingBase = 0x30;
   static const _timeDigitBase = 0x40;
   static const _timeDigitCount = 6;
+
+  // Cubase sends this family notification at the start of a surface refresh.
+  static bool isStartupNotification(List<int> payload) =>
+      payload.length == 6 &&
+      payload[0] == 0 &&
+      payload[1] == 0 &&
+      payload[2] == 0x66 &&
+      (payload[3] == 0x14 || payload[3] == 0x15) &&
+      payload[4] == 0x1a &&
+      payload[5] == 0;
+
   static const _transportNotes = {
     TransportAction.rewind: 0x5B,
     TransportAction.up: 0x60,

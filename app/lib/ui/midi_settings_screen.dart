@@ -26,9 +26,9 @@ class MidiSettingsScreen extends ConsumerWidget {
     final midiStatus = ref.watch(midiStatusProvider);
     final midiDevicesAsyncValue = ref.watch(midiDevicesProvider);
     final protocol = ref.watch(midiProtocolModeProvider).value;
-    final mcuActive =
-        protocol == MidiProtocolMode.mcu &&
-        (ref.watch(mcuRouteActiveProvider).value ?? false);
+    final mcuStatus = protocol == MidiProtocolMode.mcu
+        ? ref.watch(mcuSessionStatusProvider).value
+        : null;
 
     return Scaffold(
       appBar: AppBar(
@@ -98,11 +98,12 @@ class MidiSettingsScreen extends ConsumerWidget {
             contentPadding: const EdgeInsets.symmetric(horizontal: 4),
             title: const Text('MIDI protocol'),
             subtitle: protocol == MidiProtocolMode.mcu
-                ? Text(
-                    mcuActive
-                        ? 'MCU port ready'
-                        : 'Connect a compatible bidirectional MIDI port',
-                  )
+                ? Text(switch (mcuStatus) {
+                    McuSessionStatus.awaitingFeedback =>
+                      'MCU port open. Waiting for host feedback.',
+                    McuSessionStatus.hostResponding => 'MCU host responding',
+                    _ => 'Connect a compatible bidirectional MIDI port',
+                  })
                 : null,
             trailing: DropdownButton<MidiProtocolMode>(
               value: protocol,

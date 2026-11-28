@@ -15,6 +15,92 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('EventChannel Multiplexing (Hotplug & Stream Integrations)', () {
+    test('MCU status follows only the active generation and group', () async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const midi = MethodChannel('com.petersdigital.openmidicontrol/midi');
+      const events = EventChannel(
+        'com.petersdigital.openmidicontrol/midi_events',
+      );
+      var generation = 41;
+      late MockStreamHandlerEventSink native;
+      messenger.setMockMethodCallHandler(
+        midi,
+        (call) async =>
+            call.method == 'getMcuRouteGeneration' ? generation : null,
+      );
+      messenger.setMockStreamHandler(
+        events,
+        MockStreamHandler.inline(onListen: (_, sink) => native = sink),
+      );
+      addTearDown(() {
+        messenger.setMockStreamHandler(events, null);
+        messenger.setMockMethodCallHandler(midi, null);
+      });
+      final service = MidiService(useBackgroundWorker: false);
+      addTearDown(service.dispose);
+      const disconnected = McuSessionStatus.disconnected;
+      const waiting = McuSessionStatus.awaitingFeedback;
+      const responding = McuSessionStatus.hostResponding;
+      final states = <McuSessionStatus>[];
+      final subscription = service.mcuSessionStatusChanges.listen(states.add);
+      addTearDown(subscription.cancel);
+      Future<void> tick() => Future<void>.delayed(Duration.zero);
+      void notify(int port, int group, List<int> payload) {
+        native.success({
+          'type': 'sysex7',
+          'generation': port,
+          'sequence': 1,
+          'group': group,
+          'timestampNs': 0,
+          'payload': Uint8List.fromList(payload),
+        });
+      }
+
+      const startup = [0, 0, 0x66, 0x14, 0x1a, 0];
+      await tick();
+      expect(await service.startMcuSession(group: 2), isTrue);
+      expect(service.hasMcuRoute, isTrue);
+      expect(service.mcuSessionStatus, waiting);
+      notify(40, 2, startup);
+      notify(41, 1, startup);
+      notify(41, 2, [0, 0, 0x66, 0x05, 0x1a, 0]);
+      notify(41, 2, [0, 0, 0x66, 0x14, 0x1a, 0, 0]);
+      await tick();
+      expect(states, [disconnected, waiting]);
+
+      notify(41, 2, startup);
+      notify(41, 2, [0, 0, 0x66, 0x15, 0x1a, 0]);
+      await tick();
+      expect(states, [disconnected, waiting, responding]);
+      expect(service.mcuFaderValue(0), isNull);
+
+      generation = 42;
+      expect(await service.startMcuSession(group: 2), isTrue);
+      notify(41, 2, startup);
+      await tick();
+      expect(service.mcuSessionStatus, waiting);
+      native.success(Int64List.fromList([-2, 42, 1, 0x22e04064, 0, 1000]));
+      await tick();
+      expect(service.mcuSessionStatus, responding);
+      expect(service.mcuFaderValue(0), 12864);
+
+      service.stopMcuSession();
+      notify(42, 2, startup);
+      await tick();
+      expect(service.mcuSessionStatus, disconnected);
+      expect(service.mcuFaderValue(0), isNull);
+      expect(states, [
+        disconnected,
+        waiting,
+        responding,
+        disconnected,
+        waiting,
+        responding,
+        disconnected,
+      ]);
+    });
+
     test(
       'outbound SysEx7 carries the selected generation and validates input',
       () async {

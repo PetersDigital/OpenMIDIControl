@@ -235,6 +235,8 @@ class _HeldMcuGesture {
   int? position;
 }
 
+enum McuSessionStatus { disconnected, awaitingFeedback, hostResponding }
+
 class MidiService {
   static const MethodChannel _channel = MethodChannel(
     'com.petersdigital.openmidicontrol/midi',
@@ -259,6 +261,8 @@ class MidiService {
   final _mcuIngress = MidiRouter();
   final _mcuFeedback = StreamController<McuFeedback>.broadcast();
   final _mcuRouteChanges = StreamController<bool>.broadcast();
+  final _mcuStatusChanges = StreamController<McuSessionStatus>.broadcast();
+  McuSessionStatus _mcuStatus = McuSessionStatus.disconnected;
   final _mcuFaders = <int, int>{};
   final _mcuLamps = <int, McuLampState>{};
   final _mcuTimeDigits = <int, int>{};
@@ -270,6 +274,23 @@ class MidiService {
 
   Stream<McuFeedback> get mcuFeedback => _mcuFeedback.stream;
   bool get hasMcuRoute => _mcuProtocol != null;
+  McuSessionStatus get mcuSessionStatus => _mcuStatus;
+  Stream<McuSessionStatus> get mcuSessionStatusChanges =>
+      Stream.multi((listener) {
+        final subscription = _mcuStatusChanges.stream.listen(
+          listener.addSync,
+          onDone: listener.closeSync,
+        );
+        listener.onCancel = subscription.cancel;
+        listener.addSync(_mcuStatus);
+      });
+
+  void _setMcuStatus(McuSessionStatus status) {
+    if (_mcuStatus == status) return;
+    _mcuStatus = status;
+    _mcuStatusChanges.add(status);
+  }
+
   Stream<bool> get mcuRouteChanges => Stream.multi((listener) {
     final subscription = _mcuRouteChanges.stream.listen(
       listener.addSync,
@@ -354,7 +375,16 @@ class MidiService {
         .map((event) {
           if (!_isDisposed && event is Map<Object?, Object?>) {
             final frame = SysEx7Frame.fromPlatform(event);
-            if (frame != null) _sysEx7Controller.add(frame);
+            if (frame != null) {
+              final protocol = _mcuProtocol;
+              if (protocol != null &&
+                  protocol.sourceId == 'android:${frame.generation}' &&
+                  protocol.group == frame.group &&
+                  McuCodec.isStartupNotification(frame.payload)) {
+                _setMcuStatus(McuSessionStatus.hostResponding);
+              }
+              _sysEx7Controller.add(frame);
+            }
           }
           return event;
         })
@@ -437,6 +467,7 @@ class MidiService {
       group: group,
       onGenericEvents: _dispatchGenericIncoming,
       onFeedback: (feedback) {
+        _setMcuStatus(McuSessionStatus.hostResponding);
         switch (feedback) {
           case McuFaderFeedback(:final strip, :final value):
             _mcuFaders[strip] = value;
@@ -461,6 +492,7 @@ class MidiService {
       ),
     );
     _mcuProtocol = protocol;
+    _setMcuStatus(McuSessionStatus.awaitingFeedback);
     _mcuRouteChanges.add(true);
     return true;
   }
@@ -515,6 +547,7 @@ class MidiService {
     }
     _heldMcuGestures.clear();
     _mcuProtocol = null;
+    _setMcuStatus(McuSessionStatus.disconnected);
     _mcuIngress.removeNode('protocol');
     final sink = outgoingRouter.getNode('mcuNativeSink');
     if (sink is NativeTransportSinkNode) sink.dispose();
@@ -753,6 +786,7 @@ class MidiService {
     stopMcuSession();
     _mcuFeedback.close();
     _mcuRouteChanges.close();
+    _mcuStatusChanges.close();
     _initTimer?.cancel();
     _rawStreamSubscription?.cancel();
     _sysEx7Controller.close();
