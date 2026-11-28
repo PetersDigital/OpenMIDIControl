@@ -537,6 +537,23 @@ class MainActivity : FlutterActivity() {
                             activeSessions[host.portId]?.generation else null
                     )
                 }
+                "getMidiRouteStatus" -> {
+                    val host = hostMidiBackend
+                    val generation = host?.portId?.let(activeSessions::get)?.generation
+                    result.success(if (host == null || generation == null) null else mapOf(
+                        "generation" to generation,
+                        "transport" to when {
+                            isUsbPeripheral(host.device.info) -> "USB peripheral"
+                            host.device.info.type == MidiDeviceInfo.TYPE_USB -> "USB host"
+                            host.device.info.type == MidiDeviceInfo.TYPE_BLUETOOTH -> "Bluetooth"
+                            else -> "Virtual MIDI"
+                        },
+                        "isUmp" to host.isUmp,
+                        "midi2" to host.supportsMidi2,
+                        "bidirectional" to (host.inputPort != null && host.outputPort != null),
+                        "canConfigure" to (host.device.info.type == MidiDeviceInfo.TYPE_VIRTUAL),
+                    ))
+                }
                 "sendUmpStream" -> {
                     val generation = call.argument<Number>("generation")?.toLong()
                     val packet = call.argument<ByteArray>("packet")
@@ -659,8 +676,9 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun startControlDispatch(events: EventChannel.EventSink) {
-        // Keep bounded control frames off the voice ring.
-        val inbox = Channel<IncomingControlFrame>(capacity = 32)
+        // One discovery burst can include 32 blocks with an info packet and up to
+        // seven name packets each, plus the endpoint's own notifications.
+        val inbox = Channel<IncomingControlFrame>(capacity = 288)
         controlBridge = inbox
         controlDispatchJob = coroutineScope.launch(Dispatchers.Main) {
             for (frame in inbox) {
