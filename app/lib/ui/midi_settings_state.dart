@@ -9,7 +9,7 @@ import '../core/lifecycle/app_lifecycle_manager.dart';
 import '../core/protocol/mcu/mcu_codec.dart';
 import 'midi_service.dart';
 
-enum MidiProtocolMode { generic, mcu, hui, auto }
+enum MidiProtocolMode { generic, mcu, auto }
 
 final midiRouteStatusProvider = StreamProvider.autoDispose<MidiRouteStatus?>(
   (ref) => ref.watch(midiServiceProvider).watchMidiRoute(),
@@ -19,13 +19,9 @@ final effectiveSurfaceLabelProvider = Provider.autoDispose<String>((ref) {
   final mode = ref.watch(midiProtocolModeProvider).value;
   return switch (mode) {
     MidiProtocolMode.mcu => 'MCU',
-    MidiProtocolMode.hui => 'HUI',
     MidiProtocolMode.auto
         when ref.watch(mcuRouteActiveProvider).value == true =>
       'MCU',
-    MidiProtocolMode.auto
-        when ref.watch(huiHeaderLampsProvider).value != null =>
-      'HUI',
     _ => 'Generic',
   };
 });
@@ -45,7 +41,6 @@ class MidiProtocolModeNotifier extends AsyncNotifier<MidiProtocolMode> {
       final prefs = await SharedPreferences.getInstance();
       final mode = switch (prefs.get(storageKey)) {
         'mcu' => MidiProtocolMode.mcu,
-        'hui' => MidiProtocolMode.hui,
         'auto' => MidiProtocolMode.auto,
         _ => MidiProtocolMode.generic,
       };
@@ -79,25 +74,17 @@ class MidiProtocolModeNotifier extends AsyncNotifier<MidiProtocolMode> {
   Future<void> _applyMode(MidiProtocolMode mode) async {
     final service = ref.read(midiServiceProvider);
     if (mode == MidiProtocolMode.auto) {
-      await service.setHuiMode(false);
       await service.setMcuMode(false);
       await service.setAutoMode(true);
       return;
     }
     await service.setAutoMode(false);
-    await service.setHuiMode(mode == MidiProtocolMode.hui);
-    if (mode != MidiProtocolMode.hui) {
-      await service.setMcuMode(mode == MidiProtocolMode.mcu);
-    }
+    await service.setMcuMode(mode == MidiProtocolMode.mcu);
   }
 }
 
 final mcuRouteActiveProvider = StreamProvider.autoDispose<bool>((ref) {
   return ref.watch(midiServiceProvider).mcuRouteChanges;
-});
-
-final huiHeaderLampsProvider = StreamProvider.autoDispose<int?>((ref) {
-  return ref.watch(midiServiceProvider).huiHeaderLamps;
 });
 
 final mcuSessionStatusProvider = StreamProvider.autoDispose<McuSessionStatus>((
@@ -147,10 +134,7 @@ final mcuFaderProvider = StreamProvider.autoDispose.family<int?, int>((
   final service = ref.watch(midiServiceProvider);
   return _mcuValueStream(
     service,
-    initial: () => service.surfaceFaderValue(strip),
-    additionalValues: service.huiFaderChanges
-        .where((event) => event == null || event.strip == strip)
-        .map((event) => event?.value),
+    initial: () => service.mcuFaderValue(strip),
     readFeedback: (event) => switch (event) {
       McuFaderFeedback(strip: final track, :final value) when track == strip =>
         value,
@@ -176,7 +160,6 @@ Stream<T?> _mcuValueStream<T>(
   MidiService service, {
   required T? Function() initial,
   required T? Function(McuFeedback) readFeedback,
-  Stream<T?>? additionalValues,
 }) {
   return Stream.multi((listener) {
     final subscription = service.mcuFeedback.listen((event) {
@@ -185,11 +168,9 @@ Stream<T?> _mcuValueStream<T>(
     final routes = service.mcuRouteChanges.listen((active) {
       if (!active) listener.addSync(null);
     });
-    final additional = additionalValues?.listen(listener.addSync);
     listener.onCancel = () async {
       await subscription.cancel();
       await routes.cancel();
-      await additional?.cancel();
     };
     listener.addSync(initial());
   });

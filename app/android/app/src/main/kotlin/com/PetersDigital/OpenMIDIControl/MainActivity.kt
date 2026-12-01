@@ -54,12 +54,6 @@ class MainActivity : FlutterActivity() {
 
     // Abstracted Host and Peripheral Backends
     private var hostMidiBackend: NativeAndroidMidiBackend? = null
-    private class HuiSelection(val generation: Long?) {
-        fun matches(routeGeneration: Long?) =
-            routeGeneration != null && (generation == null || generation == routeGeneration)
-    }
-
-    @Volatile private var huiSelection: HuiSelection? = null
     private var peripheralMidiBackend: MidiPortBackend? = null
 
     private var eventSink: EventChannel.EventSink? = null
@@ -473,26 +467,6 @@ class MainActivity : FlutterActivity() {
                         result.error("INVALID_ARGUMENT", "Events batch is required", null)
                     }
                 }
-                "setHuiHeartbeatEnabled" -> {
-                    val enabled = call.argument<Boolean>("enabled") == true
-                    val requested = call.argument<Number>("generation")?.toLong()
-                    val host = hostMidiBackend
-                    if (enabled && requested != null &&
-                        (host?.inputPort == null || host.outputPort == null ||
-                            activeSessions[host.portId]?.generation != requested)
-                    ) {
-                        result.success(false)
-                    } else {
-                        if (!enabled) {
-                            if (requested == null || huiSelection?.generation == requested) {
-                                huiSelection = null
-                            }
-                        } else if (huiSelection == null || huiSelection?.generation != requested) {
-                            huiSelection = HuiSelection(requested)
-                        }
-                        result.success(true)
-                    }
-                }
                 "getSurfaceDetectionRoute" -> {
                     val host = hostMidiBackend
                     val generation = host?.portId?.let(activeSessions::get)?.generation
@@ -501,70 +475,6 @@ class MainActivity : FlutterActivity() {
                             mapOf("generation" to generation, "supportsMcu" to !host.supportsMidi2)
                         } else null
                     )
-                }
-                "getHuiRouteGeneration" -> {
-                    val host = hostMidiBackend
-                    val generation = host?.portId?.let(activeSessions::get)?.generation
-                    result.success(if (host?.inputPort != null && host.outputPort != null &&
-                        huiSelection?.matches(generation) == true) generation else null)
-                }
-                "tapHuiHeader" -> {
-                    val host = hostMidiBackend
-                    val generation = call.argument<Number>("generation")?.toLong()
-                    val zone = call.argument<Int>("zone")
-                    val port = call.argument<Int>("port")
-                    if (huiSelection?.matches(generation) != true || host?.inputPort == null || host.outputPort == null ||
-                        generation == null || activeSessions[host.portId]?.generation != generation
-                    ) {
-                        result.error("HUI_ROUTE_CHANGED", "The selected HUI route is unavailable", null)
-                    } else {
-                        val message = if (zone != null && port != null) HuiHeader.encodeTap(zone, port, host.isUmp) else null
-                        if (message == null) {
-                            result.error("INVALID_ARGUMENT", "Invalid HUI header address", null)
-                        } else {
-                            result.success(host.trySend(message, 0, message.size, System.nanoTime()))
-                        }
-                    }
-                }
-                "sendHuiFaderTouch" -> {
-                    val host = hostMidiBackend
-                    val generation = call.argument<Number>("generation")?.toLong()
-                    val strip = call.argument<Int>("strip")
-                    val touched = call.argument<Boolean>("touched")
-                    if (huiSelection?.matches(generation) != true || host?.inputPort == null || host.outputPort == null ||
-                        generation == null || activeSessions[host.portId]?.generation != generation
-                    ) {
-                        result.error("HUI_ROUTE_CHANGED", "The selected HUI route is unavailable", null)
-                    } else {
-                        val message = if (strip != null && touched != null) {
-                            HuiHeader.encodeFaderTouch(strip, touched, host.isUmp)
-                        } else null
-                        if (message == null) {
-                            result.error("INVALID_ARGUMENT", "Invalid HUI fader touch", null)
-                        } else {
-                            result.success(host.trySend(message, 0, message.size, System.nanoTime()))
-                        }
-                    }
-                }
-                "sendHuiFaderMove" -> {
-                    val host = hostMidiBackend
-                    val generation = call.argument<Number>("generation")?.toLong()
-                    val strip = call.argument<Int>("strip")
-                    val value = call.argument<Int>("value")
-                    if (huiSelection?.matches(generation) != true || host?.inputPort == null || host.outputPort == null ||
-                        generation == null || activeSessions[host.portId]?.generation != generation
-                    ) {
-                        result.error("HUI_ROUTE_CHANGED", "The selected HUI route is unavailable", null)
-                    } else {
-                        val message = if (strip != null && value != null) {
-                            HuiHeader.encodeFaderMove(strip, value, host.isUmp)
-                        } else null
-                        if (message == null) {
-                            result.error("INVALID_ARGUMENT", "Invalid HUI fader move", null)
-                        } else {
-                            result.success(host.trySend(message, 0, message.size, System.nanoTime()))
-                        }
-                    }
                 }
                 "getMidiOutputGeneration" -> {
                     val host = hostMidiBackend
@@ -1110,33 +1020,7 @@ class MainActivity : FlutterActivity() {
             })
         } else null
         val byteDecoder = if (isUmp) null else Midi1StreamDecoder(forwardSysEx)
-        val huiReplyPending = AtomicBoolean(false)
-        val forwardVoice: (Int, Int, Long) -> Unit = voice@{ word0, word1, timestamp ->
-            val selection = huiSelection
-            if (selection != null && selection.matches(generation) && backend.inputPort != null &&
-                activeSessions[backendId]?.generation == generation
-            ) {
-                val reply = HuiHeartbeat.replyFor(word0, word1, isUmp)
-                if (reply != null) {
-                    if (huiReplyPending.compareAndSet(false, true)) {
-                        val arrivalNs = System.nanoTime()
-                        coroutineScope.launch(Dispatchers.IO) {
-                            try {
-                                val nowNs = System.nanoTime()
-                                if (huiSelection === selection &&
-                                    activeSessions[backendId]?.generation == generation &&
-                                    HuiHeartbeat.canReply(arrivalNs, nowNs)
-                                ) {
-                                    backend.trySend(reply, 0, reply.size, nowNs)
-                                }
-                            } finally {
-                                huiReplyPending.set(false)
-                            }
-                        }
-                    }
-                    if (selection.generation == null) return@voice
-                }
-            }
+        val forwardVoice: (Int, Int, Long) -> Unit = { word0, word1, timestamp ->
             MidiParser.processChannelVoice(
                 word0, word1, timestamp, false, portBuffer, suppressionWindowNs, lastSentTime
             )
@@ -1311,7 +1195,6 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         mainThreadHandler.removeCallbacksAndMessages(null)
-        huiSelection = null
         eventSink = null
         stopControlDispatch()
         systemEventSink = null
