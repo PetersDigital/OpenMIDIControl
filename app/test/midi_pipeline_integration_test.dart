@@ -16,6 +16,312 @@ void main() {
 
   group('EventChannel Multiplexing (Hotplug & Stream Integrations)', () {
     test(
+      'Auto requires scoped surface evidence and falls back after HUI silence',
+      () async {
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        const midi = MethodChannel('com.petersdigital.openmidicontrol/midi');
+        const events = EventChannel(
+          'com.petersdigital.openmidicontrol/midi_events',
+        );
+        final huiCalls = <Map<Object?, Object?>>[];
+        late MockStreamHandlerEventSink native;
+        messenger.setMockStreamHandler(
+          events,
+          MockStreamHandler.inline(onListen: (_, sink) => native = sink),
+        );
+        messenger.setMockMethodCallHandler(midi, (call) async {
+          if (call.method == 'getSurfaceDetectionRoute') {
+            return {'generation': 42, 'supportsMcu': true};
+          }
+          if (call.method == 'setHuiHeartbeatEnabled') {
+            huiCalls.add(call.arguments as Map<Object?, Object?>);
+            return true;
+          }
+          return null;
+        });
+        addTearDown(() {
+          messenger.setMockStreamHandler(events, null);
+          messenger.setMockMethodCallHandler(midi, null);
+        });
+        final service = MidiService(useBackgroundWorker: false);
+        addTearDown(service.dispose);
+        final lamps = <int?>[];
+        final subscription = service.huiHeaderLamps.listen(lamps.add);
+        addTearDown(subscription.cancel);
+        Future<void> tick() => Future<void>.delayed(Duration.zero);
+        void ping(
+          int generation,
+          int ns, {
+          int word = 0x20900000,
+          int value = 0,
+        }) {
+          native.success(
+            Int64List.fromList([-2, generation, 1, word, value, ns]),
+          );
+        }
+
+        void notify(int generation, List<int> bytes, int ns) {
+          native.success({
+            'type': 'sysex7',
+            'generation': generation,
+            'sequence': 1,
+            'group': 0,
+            'timestampNs': ns,
+            'payload': Uint8List.fromList(bytes),
+          });
+        }
+
+        await tick();
+        await service.setAutoMode(true);
+        ping(42, 0);
+        ping(41, 1200000000);
+        ping(42, 2400000000, word: 0x21900000);
+        await tick();
+        expect(huiCalls, isEmpty);
+        expect(lamps, [null]);
+
+        notify(42, [0, 0, 0x66, 0x14, 0x1a, 0], 3000000000);
+        for (var i = 0; i < 3; i++) {
+          ping(42, 3100000000 + i * 1200000000);
+        }
+        await tick();
+        expect(service.mcuSessionStatus, McuSessionStatus.hostResponding);
+        expect(huiCalls, isEmpty);
+
+        notify(42, [0, 0, 0x66, 5, 0, 0x12], 6400000000);
+        ping(42, 6700000000, word: 0x40800000, value: 0x80000000);
+        await tick();
+        expect(service.hasMcuRoute, isFalse);
+        expect(huiCalls, [
+          {'enabled': true, 'generation': 42},
+        ]);
+        expect(lamps, [null, 0]);
+
+        await Future<void>.delayed(const Duration(milliseconds: 3700));
+        expect(huiCalls.last, {'enabled': false, 'generation': 42});
+        expect(lamps, [null, 0, null]);
+        await service.setAutoMode(false);
+      },
+    );
+
+    test('MCU status follows only the active generation and group', () async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const midi = MethodChannel('com.petersdigital.openmidicontrol/midi');
+      const events = EventChannel(
+        'com.petersdigital.openmidicontrol/midi_events',
+      );
+      var generation = 41;
+      late MockStreamHandlerEventSink native;
+      messenger.setMockMethodCallHandler(
+        midi,
+        (call) async =>
+            call.method == 'getMcuRouteGeneration' ? generation : null,
+      );
+      messenger.setMockStreamHandler(
+        events,
+        MockStreamHandler.inline(onListen: (_, sink) => native = sink),
+      );
+      addTearDown(() {
+        messenger.setMockStreamHandler(events, null);
+        messenger.setMockMethodCallHandler(midi, null);
+      });
+      final service = MidiService(useBackgroundWorker: false);
+      addTearDown(service.dispose);
+      const disconnected = McuSessionStatus.disconnected;
+      const waiting = McuSessionStatus.awaitingFeedback;
+      const responding = McuSessionStatus.hostResponding;
+      final states = <McuSessionStatus>[];
+      final subscription = service.mcuSessionStatusChanges.listen(states.add);
+      addTearDown(subscription.cancel);
+      Future<void> tick() => Future<void>.delayed(Duration.zero);
+      void notify(int port, int group, List<int> payload) {
+        native.success({
+          'type': 'sysex7',
+          'generation': port,
+          'sequence': 1,
+          'group': group,
+          'timestampNs': 0,
+          'payload': Uint8List.fromList(payload),
+        });
+      }
+
+      const startup = [0, 0, 0x66, 0x14, 0x1a, 0];
+      await tick();
+      expect(await service.startMcuSession(group: 2), isTrue);
+      expect(service.hasMcuRoute, isTrue);
+      expect(service.mcuSessionStatus, waiting);
+      notify(40, 2, startup);
+      notify(41, 1, startup);
+      notify(41, 2, [0, 0, 0x66, 0x05, 0x1a, 0]);
+      notify(41, 2, [0, 0, 0x66, 0x14, 0x1a, 0, 0]);
+      await tick();
+      expect(states, [disconnected, waiting]);
+
+      notify(41, 2, startup);
+      notify(41, 2, [0, 0, 0x66, 0x15, 0x1a, 0]);
+      await tick();
+      expect(states, [disconnected, waiting, responding]);
+      expect(service.mcuFaderValue(0), isNull);
+
+      generation = 42;
+      expect(await service.startMcuSession(group: 2), isTrue);
+      notify(41, 2, startup);
+      await tick();
+      expect(service.mcuSessionStatus, waiting);
+      native.success(Int64List.fromList([-2, 42, 1, 0x22e04064, 0, 1000]));
+      await tick();
+      expect(service.mcuSessionStatus, responding);
+      expect(service.mcuFaderValue(0), 12864);
+
+      service.stopMcuSession();
+      notify(42, 2, startup);
+      await tick();
+      expect(service.mcuSessionStatus, disconnected);
+      expect(service.mcuFaderValue(0), isNull);
+      expect(states, [
+        disconnected,
+        waiting,
+        responding,
+        disconnected,
+        waiting,
+        responding,
+        disconnected,
+      ]);
+    });
+
+    test(
+      'outbound SysEx7 carries the selected generation and validates input',
+      () async {
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
+        const events = EventChannel(
+          'com.petersdigital.openmidicontrol/midi_events',
+        );
+        messenger.setMockStreamHandler(
+          events,
+          MockStreamHandler.inline(onListen: (_, _) {}),
+        );
+        final requests = <Map<Object?, Object?>>[];
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'getMidiOutputGeneration') return 42;
+          if (call.method == 'sendSysEx7') {
+            final args = call.arguments as Map<Object?, Object?>;
+            requests.add(args);
+            if (args['generation'] != 42) {
+              throw PlatformException(code: 'MIDI_ROUTE_CHANGED');
+            }
+            return true;
+          }
+          return null;
+        });
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(channel, null);
+          messenger.setMockStreamHandler(events, null);
+        });
+        final service = MidiService(useBackgroundWorker: false);
+        addTearDown(service.dispose);
+        final generation = await service.getMidiOutputGeneration();
+        final inquiry = Uint8List.fromList([0x7e, 0x7f, 6, 1]);
+
+        expect(generation, 42);
+        expect(
+          await service.sendSysEx7(
+            generation: generation!,
+            payload: inquiry,
+            group: 2,
+          ),
+          isTrue,
+        );
+        expect(
+          await service.sendSysEx7(generation: 41, payload: inquiry),
+          isFalse,
+        );
+        expect(
+          await service.sendSysEx7(generation: 42, payload: Uint8List(513)),
+          isFalse,
+        );
+        expect(
+          await service.sendSysEx7(
+            generation: 42,
+            payload: Uint8List.fromList([0xf0]),
+          ),
+          isFalse,
+        );
+        expect(
+          await service.sendSysEx7(generation: 42, payload: inquiry, group: 16),
+          isFalse,
+        );
+        expect(requests, hasLength(2));
+        expect(requests.first['generation'], 42);
+        expect(requests.first['group'], 2);
+        expect(requests.first['payload'], inquiry);
+      },
+    );
+
+    test(
+      'SysEx7 records reach the control stream alongside voice batches',
+      () async {
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        const midiChannel = MethodChannel(
+          'com.petersdigital.openmidicontrol/midi',
+        );
+        const eventsChannel = EventChannel(
+          'com.petersdigital.openmidicontrol/midi_events',
+        );
+        late MockStreamHandlerEventSink native;
+        messenger.setMockMethodCallHandler(midiChannel, (_) async => null);
+        messenger.setMockStreamHandler(
+          eventsChannel,
+          MockStreamHandler.inline(
+            onListen: (arguments, events) {
+              expect(arguments, 3);
+              native = events;
+            },
+          ),
+        );
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(midiChannel, null);
+          messenger.setMockStreamHandler(eventsChannel, null);
+        });
+        final service = MidiService(useBackgroundWorker: false);
+        addTearDown(service.dispose);
+        final captured = service.sysEx7Frames.take(2).toList();
+        final voice = service.midiEventsStream.first;
+        await Future<void>.delayed(Duration.zero);
+        final record = <String, Object>{
+          'type': 'sysex7',
+          'generation': 42,
+          'sequence': 1,
+          'group': 7,
+          'timestampNs': 1234567890123,
+          'payload': Uint8List.fromList([0, 0, 0x66, 0x14, 0x1a, 0]),
+        };
+        native.success({...record, 'group': 16});
+        native.success({...record, 'payload': Uint8List(513)});
+        native.success({
+          ...record,
+          'payload': Uint8List.fromList([0x80]),
+        });
+        native.success(record);
+        native.success(Int64List.fromList([-2, 42, 1, 0x20e74064, 0, 1000]));
+        native.success({...record, 'sequence': 2});
+
+        final frames = await captured;
+        expect(frames.map((frame) => frame.sequence), [1, 2]);
+        expect(frames.first.payload, [0, 0, 0x66, 0x14, 0x1a, 0]);
+        expect(frames.first.group, 7);
+        expect(frames.first.generation, 42);
+        expect(frames.first.timestampNs, 1234567890123);
+        expect(() => frames.first.payload[0] = 1, throwsUnsupportedError);
+        expect((await voice).single.ump, 0x20e74064);
+      },
+    );
+
+    test(
       'MCU routes gestures to the selected generation and consumes host feedback',
       () async {
         final messenger =
@@ -126,7 +432,7 @@ void main() {
               ),
               MockStreamHandler.inline(
                 onListen: (arguments, events) {
-                  expect(arguments, 2);
+                  expect(arguments, 3);
                   native = events;
                 },
               ),

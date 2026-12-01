@@ -9,7 +9,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'open_midi_screen.dart'; // For FaderBehavior type
 import 'design_system.dart';
 import 'midi_service.dart';
-import 'midi_settings_state.dart' show mcuFaderProvider, mcuRouteActiveProvider;
+import 'midi_settings_state.dart'
+    show huiHeaderLampsProvider, mcuFaderProvider, mcuRouteActiveProvider;
 import 'midi_action_dispatcher.dart';
 import 'performance_ticker_mixin.dart';
 import 'widgets/control_config_modal.dart';
@@ -197,7 +198,7 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
   };
 
   int? _readFeedback() => switch (_mcuFaderStrip) {
-    final strip? => ref.read(midiServiceProvider).mcuFaderValue(strip),
+    final strip? => ref.read(midiServiceProvider).surfaceFaderValue(strip),
     null => ref.read(controlStateProvider).ccValues[_feedbackAddress],
   };
 
@@ -234,8 +235,8 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
     if (_mcuFaderStrip case final strip?) {
       addManagedSubscription(
         ref.listenManual(mcuFaderProvider(strip), (_, next) {
-          if (next.value case final value? when widget.isActive) {
-            if (_hasMcuPosition) {
+          if (next is AsyncData && widget.isActive) {
+            if (next.value case final value? when _hasMcuPosition) {
               _handleCcUpdate(value);
             } else {
               _restoreFeedback();
@@ -246,6 +247,15 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
       addManagedSubscription(
         ref.listenManual(mcuRouteActiveProvider, (_, next) {
           if (next.value == false) {
+            _midiAction.end();
+            _restoreFeedback();
+          }
+        }),
+      );
+      addManagedSubscription(
+        ref.listenManual(huiHeaderLampsProvider, (_, next) {
+          if (next.value == null &&
+              !(ref.read(mcuRouteActiveProvider).value ?? false)) {
             _midiAction.end();
             _restoreFeedback();
           }
@@ -523,9 +533,15 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
   @override
   Widget build(BuildContext context) {
     final waitingForMcu = _mcuFaderStrip != null && !_hasMcuPosition;
+    final showHuiPosition =
+        _mcuFaderStrip != null &&
+        ref.watch(
+          huiHeaderLampsProvider.select((lamps) => lamps.value != null),
+        );
     final canPerform =
         _mcuFaderStrip == null ||
-        (ref.watch(mcuRouteActiveProvider).value ?? false);
+        (ref.watch(mcuRouteActiveProvider).value ?? false) ||
+        (showHuiPosition && _mcuFaderStrip! < 8);
     final double labelFontSize = widget.isMobile ? 14.0 : 18.0;
     final double displayFontSize = widget.isMobile ? 34.0 : 52.0;
     final TextStyle displayTextStyle = TextStyle(

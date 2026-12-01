@@ -7,6 +7,10 @@ The v0.4.3 release builds on the v0.3.0 Universal MIDI Packet (UMP) transport pi
 
 This document outlines how to execute the test suite and the specific scenarios validated.
 
+## v0.5.1 qualification
+
+Run Flutter analysis, the complete Flutter suite, and the module-qualified Android unit suite. See the [v0.5.1 findings](docs/V0.5.1_QUALIFICATION_FINDINGS.md) for the Cubase and Galaxy test matrix, the measured HUI round trip, and the acceptance checks for full MCU reconnect and deeper HUI feedback.
+
 ## 1. Phase A: Kotlin Native Transport & Logic Tests
 
 **Target Directory:** `app/android/app/src/test/kotlin/com/petersdigital/openmidicontrol/`

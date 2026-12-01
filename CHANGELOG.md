@@ -4,9 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on **Keep a Changelog**, and this project adheres to **Semantic Versioning (SemVer)**.
 
-## [Unreleased]
+## [0.5.1] - 2026-12-02
 
-[Full Changelog](https://github.com/PetersDigital/OpenMIDIControl/compare/v0.5.0...HEAD)
+[Full Changelog](https://github.com/PetersDigital/OpenMIDIControl/compare/v0.5.0...v0.5.1)
+
+### Added
+
+- Bidirectional SysEx7 on MIDI 1.0 byte streams and UMP, with bounded assembly and per-port isolation.
+- HUI heartbeat and host lamp feedback for the existing nine-button transport grid. Auto detects MCU or HUI on the selected surface port.
+- MIDI-CI peer discovery for builds with an explicitly configured identity.
+- UMP endpoint and function-block discovery, peer configuration reporting, and MIDI route status in Settings and the connection indicator.
+- HUI 14-bit fader feedback, touch/writeback, and Cubase dB readout.
+
+### Fixed
+
+- Recognize the HUI heartbeat when Windows converts it to MIDI 1.0 Note Off with velocity 64.
+- Show when the MCU port is open and waiting for host feedback after reconnect. Live updates resume automatically as Cubase sends them, while a full fader dump in Cubase 16 requires Studio Setup Reset (controller-triggered full Cubase sync is planned for the `v0.6.0` MIDI Remote adapter).
 
 ## [0.5.0] - 2026-11-28
 
@@ -559,7 +572,6 @@ The format is based on **Keep a Changelog**, and this project adheres to **Seman
 
 - Project initialized (documentation only).
 
-[Unreleased]: https://github.com/PetersDigital/OpenMIDIControl/compare/v0.4.3...HEAD
 [0.4.3]: https://github.com/PetersDigital/OpenMIDIControl/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/PetersDigital/OpenMIDIControl/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/PetersDigital/OpenMIDIControl/compare/v0.4.0...v0.4.1

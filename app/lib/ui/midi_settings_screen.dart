@@ -3,6 +3,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/protocol/ump/ump_endpoint_session.dart';
 import 'diagnostics/diagnostics_console.dart';
 import 'midi_service.dart';
 import 'midi_settings_state.dart';
@@ -24,11 +25,24 @@ class MidiSettingsScreen extends ConsumerWidget {
       connectedMidiDeviceProvider.select((state) => state.outputPort),
     );
     final midiStatus = ref.watch(midiStatusProvider);
+    final route = ref.watch(midiRouteStatusProvider).value;
     final midiDevicesAsyncValue = ref.watch(midiDevicesProvider);
     final protocol = ref.watch(midiProtocolModeProvider).value;
-    final mcuActive =
-        protocol == MidiProtocolMode.mcu &&
-        (ref.watch(mcuRouteActiveProvider).value ?? false);
+    final mcuStatus = protocol == MidiProtocolMode.mcu
+        ? ref.watch(mcuSessionStatusProvider).value
+        : null;
+    final String? autoStatus;
+    if (protocol == MidiProtocolMode.auto) {
+      final mcuDetected = ref.watch(mcuRouteActiveProvider).value == true;
+      final huiDetected = ref.watch(huiHeaderLampsProvider).value != null;
+      autoStatus = mcuDetected
+          ? 'Auto detected MCU'
+          : huiDetected
+          ? 'Auto detected HUI'
+          : 'Auto listening · Generic MIDI';
+    } else {
+      autoStatus = null;
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -94,16 +108,63 @@ class MidiSettingsScreen extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 8),
+          if (route != null)
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+              title: Text(
+                '${route.transport} · ${route.protocol.label}'
+                '${route.isUmp ? ' UMP' : ''}',
+              ),
+              subtitle: Text(
+                [
+                  if (route.endpointName case final name? when name.isNotEmpty)
+                    name,
+                  if (route.peerProtocol case final peer?)
+                    'Peer reports ${peer.label}',
+                  if (route.functionBlockCount case final count?)
+                    count == 1 ? '1 function block' : '$count function blocks',
+                  if (route.discovery == UmpDiscoveryStatus.waiting)
+                    'Waiting for UMP endpoint',
+                  if (route.discovery == UmpDiscoveryStatus.timedOut)
+                    'No UMP discovery reply',
+                ].join(' · '),
+              ),
+            ),
+          if (ref.watch(midiServiceProvider).midiCiDiscoveryAvailable)
+            ListTile(
+              title: const Text('Discover MIDI-CI peers'),
+              enabled: connectedDevice != null,
+              onTap: connectedDevice == null
+                  ? null
+                  : () async {
+                      final peers = await ref
+                          .read(midiServiceProvider)
+                          .discoverMidiCiPeers();
+                      if (!context.mounted) return;
+                      final message = switch (peers?.length) {
+                        null => 'MIDI-CI discovery unavailable',
+                        0 => 'No MIDI-CI peers responded',
+                        1 => 'One MIDI-CI peer responded',
+                        final int count => '$count MIDI-CI peers responded',
+                      };
+                      ScaffoldMessenger.of(
+                        context,
+                      ).showSnackBar(SnackBar(content: Text(message)));
+                    },
+            ),
           ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-            title: const Text('MIDI protocol'),
+            title: const Text('Surface mode'),
             subtitle: protocol == MidiProtocolMode.mcu
-                ? Text(
-                    mcuActive
-                        ? 'MCU port ready'
-                        : 'Connect a compatible bidirectional MIDI port',
-                  )
-                : null,
+                ? Text(switch (mcuStatus) {
+                    McuSessionStatus.awaitingFeedback =>
+                      'MCU port open. Waiting for host feedback.',
+                    McuSessionStatus.hostResponding => 'MCU host responding',
+                    _ => 'Connect a compatible bidirectional MIDI port',
+                  })
+                : autoStatus == null
+                ? null
+                : Text(autoStatus),
             trailing: DropdownButton<MidiProtocolMode>(
               value: protocol,
               items: const [
@@ -114,6 +175,14 @@ class MidiSettingsScreen extends ConsumerWidget {
                 DropdownMenuItem(
                   value: MidiProtocolMode.mcu,
                   child: Text('MCU'),
+                ),
+                DropdownMenuItem(
+                  value: MidiProtocolMode.hui,
+                  child: Text('HUI'),
+                ),
+                DropdownMenuItem(
+                  value: MidiProtocolMode.auto,
+                  child: Text('Auto'),
                 ),
               ],
               onChanged: protocol == null

@@ -39,17 +39,25 @@ class NativeAndroidMidiBackend(
         get() = device.info.properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "Unknown Native Device"
 
     override fun send(msg: ByteArray, offset: Int, count: Int, timestamp: Long) {
-        try {
-            // Android MidiInputPort takes timestamp as Long
-            inputPort?.send(msg, offset, count, timestamp)
+        trySend(msg, offset, count, timestamp)
+    }
+
+    internal fun trySend(msg: ByteArray, offset: Int, count: Int, timestamp: Long): Boolean {
+        val port = inputPort ?: return false
+        return try {
+            port.send(msg, offset, count, timestamp)
+            true
         } catch (e: java.io.IOException) {
             android.util.Log.e("OpenMIDIControl", "Native backend IO failure during send: ${e.message}")
             // Notify system of fatal failure
             MidiSystemManager.onPortFailure(portId)
+            false
         } catch (e: IllegalArgumentException) {
             android.util.Log.e("OpenMIDIControl", "Native backend invalid argument during send: ${e.message}")
+            false
         } catch (e: Exception) {
             android.util.Log.e("OpenMIDIControl", "Native backend failed to send: ${e.message}")
+            false
         }
     }
 

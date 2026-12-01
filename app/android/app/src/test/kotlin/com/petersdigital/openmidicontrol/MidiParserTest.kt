@@ -39,6 +39,31 @@ class MidiParserTest {
     }
 
     @Test
+    fun testUmpStreamDeliversFourWordsAndKeepsFollowingVoiceAligned() {
+        val streamPackets = mutableListOf<List<Long>>()
+        val decoder = UmpStreamDecoder(onStream = UmpStreamReceiver { first, second, third, fourth, time ->
+            streamPackets.add(listOf(
+                first.toLong() and 0xffffffffL, second.toLong() and 0xffffffffL,
+                third.toLong() and 0xffffffffL, fourth.toLong() and 0xffffffffL, time,
+            ))
+        })
+        val voices = mutableListOf<Int>()
+        val receive: (Int, Int, Long) -> Unit = { first, _, _ -> voices.add(first) }
+        val bytes = java.nio.ByteBuffer.allocate(20)
+            .putInt(0xf0034142.toInt()).putInt(0x43444546).putInt(0x4748494a)
+            .putInt(0x4b4c4d4e).putInt(0x20b04a40).array()
+
+        decoder.read(bytes, 0, 11, 100L, receive)
+        assertTrue(streamPackets.isEmpty())
+        decoder.read(bytes, 11, bytes.size - 11, 200L, receive)
+        assertEquals(
+            listOf(0xf0034142L, 0x43444546L, 0x4748494aL, 0x4b4c4d4eL, 100L),
+            streamPackets.single(),
+        )
+        assertEquals(listOf(0x20b04a40), voices)
+    }
+
+    @Test
     fun testUmpSkipsWholeUnsupportedPacketsUsingTheirDefinedSizes() {
         val decoder = UmpStreamDecoder()
         val continuation = byteArrayOf(0x20, 0xB0.toByte(), 0x4A, 0x40)

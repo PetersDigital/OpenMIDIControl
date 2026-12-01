@@ -283,7 +283,7 @@ Gate 0 passed on Cubase 15.0.40.324 and 16.0.5.174 per bench verification (`v0.5
 
 ---
 
-#### ⏳ Current Focus: v0.5.1 – Surface discovery, SysEx7 and UMP endpoint configuration
+#### ✅ v0.5.1 – Surface discovery, SysEx7 and UMP endpoint configuration
 
 **Deliverable:** a reconnect-safe session that identifies MCU or HUI on a selected surface port and reports the opened MIDI transport and protocol. Begin with directional startup captures from Cubase 15 and 16. [Detailed phases, packets and exit tests](docs/V0.5.x-V0.6.x_IMPLEMENTATION.md#v051-discovery-and-handshake)
 
@@ -292,11 +292,13 @@ Gate 0 passed on Cubase 15.0.40.324 and 16.0.5.174 per bench verification (`v0.5
 3. **HUI heartbeat and header.** Respond to the host ping on the protocol worker. Protect Generic mode from false detection on note zero. Reuse the nine header roles with surface-to-host CC 0F/2F and host-to-surface LED feedback on CC 0C/2C (hex). Use the transport and cursor zone/port fixtures in the detailed plan. Record Cubase HUI and Pro Tools qualification separately. [HUI measurements](https://htlab.net/computer/protocol/mackie-control/HUI.pdf)
 4. **Capability and endpoint discovery.** Implement MIDI-CI v1.2 Discovery/Reply, MUID collision handling and truthful capability/size reporting. Use MT F UMP Stream for endpoint/function-block discovery and Stream Configuration, respecting platform-owned responders. Keep the physical port's known framing on timeout. Validate identity at build time. Allow 7C only for eligible non-commercial discovery fields. A commercial configuration enabling manufacturer identity requires an injected assigned ID. Offer a build with identity-dependent features disabled. [MIDI-CI and UMP changes](https://midi.org/details-about-midi-2-0-midi-ci-profiles-and-property-exchange-updated-june-2023) · [Identity policy](https://midi.org/new-midi-association-sysex-id-policies-as-of-oct-15-2025)
 
+**Progress and remaining work.** SysEx7, MCU readiness, HUI heartbeat and header controls, HUI 14-bit fader feedback with touch/writeback and dB readout, Auto detection, MIDI-CI Discovery, and UMP endpoint discovery are implemented and bench-tested. Live MCU updates resumed after a physical reconnect. All 15 non-destructive Cubase 16 MCU/Logic Control refresh probes returned zero fader channels (`0xE0..0xE8`); Cubase 16 requires Studio Setup **Reset** or live moves for full fader refresh, so controller-triggered full Cubase mixer sync is deferred to the `v0.6.0` Cubase MIDI Remote adapter. Deeper HUI switch/pan/bank support follows as a separate workstream. See the [v0.5.1 qualification findings](docs/V0.5.1_QUALIFICATION_FINDINGS.md) for results and acceptance criteria.
+
 **Exit evidence.** Kotlin framing vectors, deterministic worker/state-machine tests and Cubase cold/warm capture replay. Measure HUI replies against 50 ms under automation load; separately verify raw Stream responses on a capable UMP peer. Show surface mode and effective protocol in the connection indicator and MIDI Settings.
 
 ---
 
-#### ⏱️ v0.5.2 – MCU displays, metering and bank feedback
+#### ⏳ Current Focus: v0.5.2 – MCU displays, metering and bank feedback
 
 **Deliverable:** responsive host-driven feedback for the eight-strip surface across selection, automation and channel/bank changes. [Decoder contracts and Cubase fixtures](docs/V0.5.x-V0.6.x_IMPLEMENTATION.md#v052-studio-feedback)
 

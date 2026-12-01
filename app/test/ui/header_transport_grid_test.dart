@@ -69,7 +69,7 @@ void main() {
 
   group('MidiTransportGrid header transport wiring', () {
     testWidgets(
-      'MCU reuses the nine cells and switching back restores Generic',
+      'MCU and HUI reuse the nine cells and preserve Generic assignments',
       (tester) async {
         const genericPlay = NotePayload(channel: 4, note: 33);
         await seedMappings({HeaderTransportRole.play: genericPlay});
@@ -95,10 +95,20 @@ void main() {
         final midi = MidiService(useBackgroundWorker: false);
         addTearDown(midi.dispose);
         final packets = <List<int>>[];
+        final huiSelections = <bool>[];
+        final huiTaps = <Map<Object?, Object?>>[];
         const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(channel, (call) async {
               if (call.method == 'getMcuRouteGeneration') return 42;
+              if (call.method == 'getHuiRouteGeneration') return 43;
+              if (call.method == 'setHuiHeartbeatEnabled') {
+                huiSelections.add(call.arguments['enabled'] as bool);
+              }
+              if (call.method == 'tapHuiHeader') {
+                huiTaps.add(call.arguments as Map<Object?, Object?>);
+                return true;
+              }
               if (call.method == 'sendMcuBatch' ||
                   call.method == 'sendMidiCCBatch') {
                 final entries = call.arguments['events'] as Int64List;
@@ -176,8 +186,74 @@ void main() {
         expect(prefs.getString(MidiProtocolModeNotifier.storageKey), 'mcu');
         await container
             .read(midiProtocolModeProvider.notifier)
+            .setMode(MidiProtocolMode.hui);
+        await tester.pumpAndSettle();
+        expect(prefs.getString(MidiProtocolModeNotifier.storageKey), 'hui');
+        expect(midi.hasMcuRoute, isFalse);
+        expect(huiSelections, [true]);
+        for (final role in HeaderTransportRole.values) {
+          await tester.tap(find.bySemanticsLabel(role.label));
+        }
+        expect(huiTaps, [
+          for (final (zone, port) in [
+            (14, 1),
+            (13, 4),
+            (14, 5),
+            (13, 1),
+            (14, 3),
+            (13, 3),
+            (14, 2),
+            (13, 0),
+            (14, 4),
+          ])
+            {'generation': 43, 'zone': zone, 'port': port},
+        ]);
+        expect(packets, hasLength(9));
+        final heldHui = await tester.startGesture(
+          tester.getCenter(find.bySemanticsLabel('Play')),
+        );
+        await heldHui.cancel();
+        expect(huiTaps, hasLength(9));
+
+        native.success(Int64List.fromList([-2, 43, 1, 0x20b02c44, 0, 2]));
+        await tester.pumpAndSettle();
+        expect(container.read(huiHeaderLampsProvider).value, 0);
+        native.success(
+          Int64List.fromList([
+            -2,
+            43,
+            2,
+            0x40b00c00,
+            14 << 25,
+            3,
+            0x40b02c00,
+            68 << 25,
+            4,
+          ]),
+        );
+        native.success(
+          Int64List.fromList([-2, 42, 2, 0x20b00c0e, 0, 5, 0x20b02c04, 0, 6]),
+        );
+        native.success(Int64List.fromList([-2, 43, 1, 0x20b02c43, 0, 7]));
+        await tester.pumpAndSettle();
+        expect(
+          container.read(huiHeaderLampsProvider).value,
+          (1 << 8) | (1 << 4),
+        );
+        expect(
+          tester
+              .getSemantics(find.bySemanticsLabel('Play'))
+              .flagsCollection
+              .isSelected,
+          Tristate.isTrue,
+        );
+        expect(huiTaps, hasLength(9));
+
+        await container
+            .read(midiProtocolModeProvider.notifier)
             .setMode(MidiProtocolMode.generic);
         await tester.pumpAndSettle();
+        expect(huiSelections, [true, false]);
         await tester.tap(find.bySemanticsLabel('Play'));
         expect(packets.sublist(9).expand((batch) => batch), [
           0x2094217F,

@@ -33,6 +33,7 @@ import io.flutter.plugin.common.MethodChannel
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -53,6 +54,12 @@ class MainActivity : FlutterActivity() {
 
     // Abstracted Host and Peripheral Backends
     private var hostMidiBackend: NativeAndroidMidiBackend? = null
+    private class HuiSelection(val generation: Long?) {
+        fun matches(routeGeneration: Long?) =
+            routeGeneration != null && (generation == null || generation == routeGeneration)
+    }
+
+    @Volatile private var huiSelection: HuiSelection? = null
     private var peripheralMidiBackend: MidiPortBackend? = null
 
     private var eventSink: EventChannel.EventSink? = null
@@ -75,7 +82,30 @@ class MainActivity : FlutterActivity() {
     private val emptyBuffers = Channel<LongArray>(capacity = 8)
     private val nextPortGeneration = java.util.concurrent.atomic.AtomicLong()
     private var useMidiBatchV2 = false
+    @Volatile private var controlBridge: Channel<IncomingControlFrame>? = null
+    private var controlDispatchJob: Job? = null
     private val incomingPeripheralUmpChannel = Channel<Long>(capacity = Channel.UNLIMITED)
+
+    private sealed interface IncomingControlFrame {
+        val generation: Long
+        val sequence: Long
+        val timestampNs: Long
+    }
+
+    private class IncomingSysEx7(
+        override val generation: Long,
+        override val sequence: Long,
+        val group: Int,
+        override val timestampNs: Long,
+        val payload: ByteArray,
+    ) : IncomingControlFrame
+
+    private class IncomingUmpStream(
+        override val generation: Long,
+        override val sequence: Long,
+        override val timestampNs: Long,
+        val words: IntArray,
+    ) : IncomingControlFrame
 
     // Per-port sharded processing session state
     private class ActivePortSession(
@@ -294,13 +324,18 @@ class MainActivity : FlutterActivity() {
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, EVENTS_CHANNEL).setStreamHandler(
             object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
-                    useMidiBatchV2 = arguments == 2
+                    useMidiBatchV2 = arguments == 2 || arguments == 3
                     eventSink = events
+                    stopControlDispatch()
+                    if (arguments == 3 && events != null) {
+                        startControlDispatch(events)
+                    }
                     startBatchDispatchTimer()
                 }
 
                 override fun onCancel(arguments: Any?) {
                     eventSink = null
+                    stopControlDispatch()
                     stopBatchDispatchTimer()
                 }
             }
@@ -438,6 +473,169 @@ class MainActivity : FlutterActivity() {
                         result.error("INVALID_ARGUMENT", "Events batch is required", null)
                     }
                 }
+                "setHuiHeartbeatEnabled" -> {
+                    val enabled = call.argument<Boolean>("enabled") == true
+                    val requested = call.argument<Number>("generation")?.toLong()
+                    val host = hostMidiBackend
+                    if (enabled && requested != null &&
+                        (host?.inputPort == null || host.outputPort == null ||
+                            activeSessions[host.portId]?.generation != requested)
+                    ) {
+                        result.success(false)
+                    } else {
+                        if (!enabled) {
+                            if (requested == null || huiSelection?.generation == requested) {
+                                huiSelection = null
+                            }
+                        } else if (huiSelection == null || huiSelection?.generation != requested) {
+                            huiSelection = HuiSelection(requested)
+                        }
+                        result.success(true)
+                    }
+                }
+                "getSurfaceDetectionRoute" -> {
+                    val host = hostMidiBackend
+                    val generation = host?.portId?.let(activeSessions::get)?.generation
+                    result.success(
+                        if (host?.inputPort != null && host.outputPort != null && generation != null) {
+                            mapOf("generation" to generation, "supportsMcu" to !host.supportsMidi2)
+                        } else null
+                    )
+                }
+                "getHuiRouteGeneration" -> {
+                    val host = hostMidiBackend
+                    val generation = host?.portId?.let(activeSessions::get)?.generation
+                    result.success(if (host?.inputPort != null && host.outputPort != null &&
+                        huiSelection?.matches(generation) == true) generation else null)
+                }
+                "tapHuiHeader" -> {
+                    val host = hostMidiBackend
+                    val generation = call.argument<Number>("generation")?.toLong()
+                    val zone = call.argument<Int>("zone")
+                    val port = call.argument<Int>("port")
+                    if (huiSelection?.matches(generation) != true || host?.inputPort == null || host.outputPort == null ||
+                        generation == null || activeSessions[host.portId]?.generation != generation
+                    ) {
+                        result.error("HUI_ROUTE_CHANGED", "The selected HUI route is unavailable", null)
+                    } else {
+                        val message = if (zone != null && port != null) HuiHeader.encodeTap(zone, port, host.isUmp) else null
+                        if (message == null) {
+                            result.error("INVALID_ARGUMENT", "Invalid HUI header address", null)
+                        } else {
+                            result.success(host.trySend(message, 0, message.size, System.nanoTime()))
+                        }
+                    }
+                }
+                "sendHuiFaderTouch" -> {
+                    val host = hostMidiBackend
+                    val generation = call.argument<Number>("generation")?.toLong()
+                    val strip = call.argument<Int>("strip")
+                    val touched = call.argument<Boolean>("touched")
+                    if (huiSelection?.matches(generation) != true || host?.inputPort == null || host.outputPort == null ||
+                        generation == null || activeSessions[host.portId]?.generation != generation
+                    ) {
+                        result.error("HUI_ROUTE_CHANGED", "The selected HUI route is unavailable", null)
+                    } else {
+                        val message = if (strip != null && touched != null) {
+                            HuiHeader.encodeFaderTouch(strip, touched, host.isUmp)
+                        } else null
+                        if (message == null) {
+                            result.error("INVALID_ARGUMENT", "Invalid HUI fader touch", null)
+                        } else {
+                            result.success(host.trySend(message, 0, message.size, System.nanoTime()))
+                        }
+                    }
+                }
+                "sendHuiFaderMove" -> {
+                    val host = hostMidiBackend
+                    val generation = call.argument<Number>("generation")?.toLong()
+                    val strip = call.argument<Int>("strip")
+                    val value = call.argument<Int>("value")
+                    if (huiSelection?.matches(generation) != true || host?.inputPort == null || host.outputPort == null ||
+                        generation == null || activeSessions[host.portId]?.generation != generation
+                    ) {
+                        result.error("HUI_ROUTE_CHANGED", "The selected HUI route is unavailable", null)
+                    } else {
+                        val message = if (strip != null && value != null) {
+                            HuiHeader.encodeFaderMove(strip, value, host.isUmp)
+                        } else null
+                        if (message == null) {
+                            result.error("INVALID_ARGUMENT", "Invalid HUI fader move", null)
+                        } else {
+                            result.success(host.trySend(message, 0, message.size, System.nanoTime()))
+                        }
+                    }
+                }
+                "getMidiOutputGeneration" -> {
+                    val host = hostMidiBackend
+                    result.success(if (host?.inputPort != null) activeSessions[host.portId]?.generation else null)
+                }
+                "getUmpStreamRouteGeneration" -> {
+                    val host = hostMidiBackend
+                    result.success(
+                        if (host != null && host.isUmp && host.inputPort != null && host.outputPort != null)
+                            activeSessions[host.portId]?.generation else null
+                    )
+                }
+                "getMidiRouteStatus" -> {
+                    val host = hostMidiBackend
+                    val generation = host?.portId?.let(activeSessions::get)?.generation
+                    result.success(if (host == null || generation == null) null else mapOf(
+                        "generation" to generation,
+                        "transport" to when {
+                            isUsbPeripheral(host.device.info) -> "USB peripheral"
+                            host.device.info.type == MidiDeviceInfo.TYPE_USB -> "USB host"
+                            host.device.info.type == MidiDeviceInfo.TYPE_BLUETOOTH -> "Bluetooth"
+                            else -> "Virtual MIDI"
+                        },
+                        "isUmp" to host.isUmp,
+                        "midi2" to host.supportsMidi2,
+                        "bidirectional" to (host.inputPort != null && host.outputPort != null),
+                        "canConfigure" to (host.device.info.type == MidiDeviceInfo.TYPE_VIRTUAL),
+                    ))
+                }
+                "sendUmpStream" -> {
+                    val generation = call.argument<Number>("generation")?.toLong()
+                    val packet = call.argument<ByteArray>("packet")
+                    val host = hostMidiBackend
+                    if (generation == null || host == null || !host.isUmp ||
+                        host.inputPort == null || host.outputPort == null ||
+                        activeSessions[host.portId]?.generation != generation
+                    ) {
+                        result.error("MIDI_ROUTE_CHANGED", "The bidirectional UMP route is unavailable", null)
+                    } else if (packet == null || packet.size != 16 || (packet[0].toInt() and 0xf0) != 0xf0) {
+                        result.error("INVALID_ARGUMENT", "Expected one 128-bit UMP Stream packet", null)
+                    } else if (host.trySend(packet, 0, packet.size, System.nanoTime())) {
+                        result.success(true)
+                    } else {
+                        result.error("UMP_STREAM_SEND_FAILED", "The MIDI output did not accept the packet", null)
+                    }
+                }
+                "sendSysEx7" -> {
+                    val generation = call.argument<Number>("generation")?.toLong()
+                    val group = call.argument<Number>("group")?.toLong()
+                    val payload = call.argument<ByteArray>("payload")
+                    val host = hostMidiBackend
+                    val port = host?.inputPort
+                    if (generation == null || host == null || port == null ||
+                        activeSessions[host.portId]?.generation != generation
+                    ) {
+                        result.error("MIDI_ROUTE_CHANGED", "The selected MIDI output is unavailable", null)
+                    } else if (group == null || group !in 0L..15L || payload == null) {
+                        result.error("INVALID_ARGUMENT", "Invalid SysEx7 group or payload", null)
+                    } else {
+                        val message = SysEx7Encoder.encode(payload, group.toInt(), host.isUmp)
+                        if (message == null) {
+                            result.error("INVALID_ARGUMENT", "Invalid SysEx7 payload for this transport", null)
+                        } else if (message.size > port.maxMessageSize) {
+                            result.error("SYSEX7_PORT_LIMIT", "SysEx7 frame exceeds the port write limit", null)
+                        } else if (host.trySend(message, 0, message.size, System.nanoTime())) {
+                            result.success(true)
+                        } else {
+                            result.error("SYSEX7_SEND_FAILED", "The MIDI output did not accept the frame", null)
+                        }
+                    }
+                }
                 "getMcuRouteGeneration" -> {
                     val host = hostMidiBackend
                     val group = call.argument<Int>("group") ?: 0
@@ -515,6 +713,43 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+    }
+
+    private fun startControlDispatch(events: EventChannel.EventSink) {
+        // One discovery burst can include 32 blocks with an info packet and up to
+        // seven name packets each, plus the endpoint's own notifications.
+        val inbox = Channel<IncomingControlFrame>(capacity = 288)
+        controlBridge = inbox
+        controlDispatchJob = coroutineScope.launch(Dispatchers.Main) {
+            for (frame in inbox) {
+                if (hostMidiBackend?.portId?.let(activeSessions::get)?.generation != frame.generation) continue
+                val record = mutableMapOf<String, Any>(
+                    "generation" to frame.generation,
+                    "sequence" to frame.sequence,
+                    "timestampNs" to frame.timestampNs,
+                )
+                when (frame) {
+                    is IncomingSysEx7 -> {
+                        record["type"] = "sysex7"
+                        record["group"] = frame.group
+                        record["payload"] = frame.payload
+                    }
+                    is IncomingUmpStream -> {
+                        record["type"] = "umpStream"
+                        record["words"] = frame.words
+                    }
+                }
+                events.success(record)
+            }
+        }
+    }
+
+    private fun stopControlDispatch() {
+        val inbox = controlBridge
+        controlBridge = null
+        inbox?.cancel()
+        controlDispatchJob?.cancel()
+        controlDispatchJob = null
     }
 
     private fun isValidMcuBatch(events: LongArray, isUmp: Boolean): Boolean {
@@ -860,30 +1095,59 @@ class MainActivity : FlutterActivity() {
 
         activeSessions[backendId] = ActivePortSession(generation, portBuffer, portJob)
 
-        val umpDecoder = if (isUmp) UmpStreamDecoder() else null
-        val forwardUmp: (Int, Int, Long) -> Unit = { word0, word1, timestamp ->
+        var sequence = 0L
+        val forwardSysEx = SysEx7Receiver { group, payload, timestamp ->
+            val inbox = controlBridge
+            if (inbox != null) {
+                inbox.trySend(IncomingSysEx7(generation, ++sequence, group, timestamp, payload))
+            }
+        }
+        val umpDecoder = if (isUmp) {
+            UmpStreamDecoder(forwardSysEx, UmpStreamReceiver { word0, word1, word2, word3, timestamp ->
+                controlBridge?.trySend(
+                    IncomingUmpStream(generation, ++sequence, timestamp, intArrayOf(word0, word1, word2, word3))
+                )
+            })
+        } else null
+        val byteDecoder = if (isUmp) null else Midi1StreamDecoder(forwardSysEx)
+        val huiReplyPending = AtomicBoolean(false)
+        val forwardVoice: (Int, Int, Long) -> Unit = voice@{ word0, word1, timestamp ->
+            val selection = huiSelection
+            if (selection != null && selection.matches(generation) && backend.inputPort != null &&
+                activeSessions[backendId]?.generation == generation
+            ) {
+                val reply = HuiHeartbeat.replyFor(word0, word1, isUmp)
+                if (reply != null) {
+                    if (huiReplyPending.compareAndSet(false, true)) {
+                        val arrivalNs = System.nanoTime()
+                        coroutineScope.launch(Dispatchers.IO) {
+                            try {
+                                val nowNs = System.nanoTime()
+                                if (huiSelection === selection &&
+                                    activeSessions[backendId]?.generation == generation &&
+                                    HuiHeartbeat.canReply(arrivalNs, nowNs)
+                                ) {
+                                    backend.trySend(reply, 0, reply.size, nowNs)
+                                }
+                            } finally {
+                                huiReplyPending.set(false)
+                            }
+                        }
+                    }
+                    if (selection.generation == null) return@voice
+                }
+            }
             MidiParser.processChannelVoice(
                 word0, word1, timestamp, false, portBuffer, suppressionWindowNs, lastSentTime
             )
         }
         backend.startReceiving { msg, offset, count, timestamp ->
+            val nowNs = if (timestamp == 0L) System.nanoTime() else timestamp
             if (umpDecoder != null) {
-                val nowNs = if (timestamp == 0L) System.nanoTime() else timestamp
-                umpDecoder.read(msg, offset, count, nowNs, forwardUmp)
-                return@startReceiving
+                umpDecoder.read(msg, offset, count, nowNs, forwardVoice)
+            } else {
+                byteDecoder?.read(msg, offset, count, nowNs, forwardVoice)
             }
-            MidiParser.processMidiPayload(
-                msg = msg,
-                offset = offset,
-                count = count,
-                timestamp = if (timestamp == 0L) System.nanoTime() else timestamp,
-                isVirtual = false,
-                incomingEventsSink = portBuffer,
-                suppressionWindowNs = suppressionWindowNs,
-                lastSentTime = lastSentTime,
-                isDebug = BuildConfig.DEBUG,
-                isUmpTransport = false
-            )
         }
     }
 
@@ -1047,7 +1311,9 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         mainThreadHandler.removeCallbacksAndMessages(null)
+        huiSelection = null
         eventSink = null
+        stopControlDispatch()
         systemEventSink = null
         coroutineScope.cancel()
         teardownMidiDeviceCallback()
