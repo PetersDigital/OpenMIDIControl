@@ -389,4 +389,77 @@ void main() {
     await tester.pump();
     expect(moveToBackgroundCalls, 1);
   });
+
+  testWidgets('HUI faders send touch and move for strips 1-8 but not master', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(384, 832);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({});
+    const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final huiCalls = <({String method, Map<dynamic, dynamic> args})>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getHuiRouteGeneration') return 42;
+      if (call.method == 'setHuiHeartbeatEnabled') return true;
+      if (call.method == 'sendHuiFaderTouch' ||
+          call.method == 'sendHuiFaderMove') {
+        huiCalls.add((
+          method: call.method,
+          args: call.arguments as Map<dynamic, dynamic>,
+        ));
+        return true;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final midi = MidiService(useBackgroundWorker: false);
+    addTearDown(midi.dispose);
+    final container = ProviderContainer.test(
+      overrides: [midiServiceProvider.overrideWithValue(midi)],
+    );
+    container
+        .read(layoutStateProvider.notifier)
+        .addPageFromTemplate(
+          FactoryPageTemplates.byId(PageTemplateId.mcuMixer8Track),
+        );
+    await midi.setHuiMode(true);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: Scaffold(body: PerformanceZone(isMobile: true)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final faders = find.byType(HybridTouchFader).hitTestable();
+    final strip1 = tester.getRect(faders.at(0));
+    final gesture = await tester.startGesture(strip1.center);
+    await gesture.moveBy(const Offset(0, -25));
+    await gesture.up();
+    await tester.pump();
+
+    expect(huiCalls.first.method, 'sendHuiFaderTouch');
+    expect(huiCalls.first.args['strip'], 0);
+    expect(huiCalls.first.args['touched'], isTrue);
+    expect(huiCalls.where((c) => c.method == 'sendHuiFaderMove'), isNotEmpty);
+    expect(huiCalls.last.method, 'sendHuiFaderTouch');
+    expect(huiCalls.last.args['strip'], 0);
+    expect(huiCalls.last.args['touched'], isFalse);
+
+    huiCalls.clear();
+    final master = tester.getRect(faders.at(8));
+    final masterGesture = await tester.startGesture(master.center);
+    await masterGesture.moveBy(const Offset(0, -25));
+    await masterGesture.up();
+    await tester.pump();
+    expect(huiCalls, isEmpty);
+  });
 }

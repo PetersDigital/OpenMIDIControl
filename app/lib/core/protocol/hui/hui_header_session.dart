@@ -24,6 +24,41 @@ final class HuiHeaderSession {
   int? _zone;
   int _lamps = 0;
   int get lamps => _lamps;
+  final _faderHigh = List<int?>.filled(8, null);
+  final _faders = List<int?>.filled(8, null);
+
+  int? faderValue(int strip) => strip >= 0 && strip < 8 ? _faders[strip] : null;
+
+  bool consumeFader(
+    MidiEvent event,
+    void Function(int strip, int value) onValue,
+  ) {
+    if (event.sourceId != sourceId ||
+        event.group != 0 ||
+        event.legacyStatusByte != 0xb0) {
+      return false;
+    }
+    final cc = event.data1;
+    final high = cc < 8;
+    if (!high && (cc < 0x20 || cc > 0x27)) return false;
+    final value = _ccValue(event);
+    if (value == null || value > 0x7f) return true;
+    final strip = cc & 7;
+    if (high) {
+      _faderHigh[strip] = value;
+    } else {
+      final mostSignificant = _faderHigh[strip];
+      _faderHigh[strip] = null;
+      if (mostSignificant != null) {
+        final position = (mostSignificant << 7) | value;
+        if (_faders[strip] != position) {
+          _faders[strip] = position;
+          onValue(strip, position);
+        }
+      }
+    }
+    return true;
+  }
 
   bool consume(MidiEvent event) {
     if (event.sourceId != sourceId ||
@@ -32,11 +67,7 @@ final class HuiHeaderSession {
         (event.data1 != 0x0c && event.data1 != 0x2c)) {
       return false;
     }
-    final value = switch (event.messageType) {
-      2 => event.data2,
-      4 => event.ccValue32 == null ? null : event.ccValue32! >>> 25,
-      _ => null,
-    };
+    final value = _ccValue(event);
     if (value == null || value > 0x7f) return true;
     if (event.data1 == 0x0c) {
       _zone = value;
@@ -53,4 +84,10 @@ final class HuiHeaderSession {
     }
     return true;
   }
+
+  int? _ccValue(MidiEvent event) => switch (event.messageType) {
+    2 => event.data2,
+    4 => event.ccValue32 == null ? null : event.ccValue32! >>> 25,
+    _ => null,
+  };
 }

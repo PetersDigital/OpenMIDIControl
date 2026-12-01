@@ -147,7 +147,10 @@ final mcuFaderProvider = StreamProvider.autoDispose.family<int?, int>((
   final service = ref.watch(midiServiceProvider);
   return _mcuValueStream(
     service,
-    initial: () => service.mcuFaderValue(strip),
+    initial: () => service.surfaceFaderValue(strip),
+    additionalValues: service.huiFaderChanges
+        .where((event) => event == null || event.strip == strip)
+        .map((event) => event?.value),
     readFeedback: (event) => switch (event) {
       McuFaderFeedback(strip: final track, :final value) when track == strip =>
         value,
@@ -173,6 +176,7 @@ Stream<T?> _mcuValueStream<T>(
   MidiService service, {
   required T? Function() initial,
   required T? Function(McuFeedback) readFeedback,
+  Stream<T?>? additionalValues,
 }) {
   return Stream.multi((listener) {
     final subscription = service.mcuFeedback.listen((event) {
@@ -181,9 +185,11 @@ Stream<T?> _mcuValueStream<T>(
     final routes = service.mcuRouteChanges.listen((active) {
       if (!active) listener.addSync(null);
     });
+    final additional = additionalValues?.listen(listener.addSync);
     listener.onCancel = () async {
       await subscription.cancel();
       await routes.cancel();
+      await additional?.cancel();
     };
     listener.addSync(initial());
   });

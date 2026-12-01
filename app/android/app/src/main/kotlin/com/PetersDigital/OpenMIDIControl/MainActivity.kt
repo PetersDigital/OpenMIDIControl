@@ -526,6 +526,46 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 }
+                "sendHuiFaderTouch" -> {
+                    val host = hostMidiBackend
+                    val generation = call.argument<Number>("generation")?.toLong()
+                    val strip = call.argument<Int>("strip")
+                    val touched = call.argument<Boolean>("touched")
+                    if (huiSelection?.matches(generation) != true || host?.inputPort == null || host.outputPort == null ||
+                        generation == null || activeSessions[host.portId]?.generation != generation
+                    ) {
+                        result.error("HUI_ROUTE_CHANGED", "The selected HUI route is unavailable", null)
+                    } else {
+                        val message = if (strip != null && touched != null) {
+                            HuiHeader.encodeFaderTouch(strip, touched, host.isUmp)
+                        } else null
+                        if (message == null) {
+                            result.error("INVALID_ARGUMENT", "Invalid HUI fader touch", null)
+                        } else {
+                            result.success(host.trySend(message, 0, message.size, System.nanoTime()))
+                        }
+                    }
+                }
+                "sendHuiFaderMove" -> {
+                    val host = hostMidiBackend
+                    val generation = call.argument<Number>("generation")?.toLong()
+                    val strip = call.argument<Int>("strip")
+                    val value = call.argument<Int>("value")
+                    if (huiSelection?.matches(generation) != true || host?.inputPort == null || host.outputPort == null ||
+                        generation == null || activeSessions[host.portId]?.generation != generation
+                    ) {
+                        result.error("HUI_ROUTE_CHANGED", "The selected HUI route is unavailable", null)
+                    } else {
+                        val message = if (strip != null && value != null) {
+                            HuiHeader.encodeFaderMove(strip, value, host.isUmp)
+                        } else null
+                        if (message == null) {
+                            result.error("INVALID_ARGUMENT", "Invalid HUI fader move", null)
+                        } else {
+                            result.success(host.trySend(message, 0, message.size, System.nanoTime()))
+                        }
+                    }
+                }
                 "getMidiOutputGeneration" -> {
                     val host = hostMidiBackend
                     result.success(if (host?.inputPort != null) activeSessions[host.portId]?.generation else null)

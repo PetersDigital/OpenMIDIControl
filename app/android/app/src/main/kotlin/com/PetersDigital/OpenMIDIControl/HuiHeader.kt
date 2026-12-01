@@ -14,6 +14,24 @@ internal object HuiHeader {
         return bytes
     }
 
+    fun encodeFaderTouch(strip: Int, touched: Boolean, ump: Boolean): ByteArray? {
+        if (strip !in 0..7) return null
+        val size = if (ump) 4 else 3
+        val bytes = ByteArray(size * 2)
+        putCc(bytes, 0, ump, 0x0f, strip)
+        putCc(bytes, size, ump, 0x2f, if (touched) 0x40 else 0x00)
+        return bytes
+    }
+
+    fun encodeFaderMove(strip: Int, value: Int, ump: Boolean): ByteArray? {
+        if (strip !in 0..7 || value !in 0..16383) return null
+        val size = if (ump) 4 else 3
+        val bytes = ByteArray(size * 2)
+        putCc(bytes, 0, ump, strip, value ushr 7)
+        putCc(bytes, size, ump, 0x20 + strip, value and 0x7f)
+        return bytes
+    }
+
     private fun putCc(bytes: ByteArray, offset: Int, ump: Boolean, number: Int, value: Int) {
         if (ump) {
             MidiChannelVoiceEncoding.writeWord(0x20b00000 or (number shl 8) or value, bytes, offset)

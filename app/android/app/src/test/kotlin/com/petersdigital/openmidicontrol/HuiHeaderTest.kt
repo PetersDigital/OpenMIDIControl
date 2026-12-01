@@ -26,5 +26,28 @@ class HuiHeaderTest {
         assertNull(HuiHeader.encodeTap(0x0e, 8, ump = true))
     }
 
+    @Test
+    fun encodesFaderTouchAndMoveForEightStrips() {
+        assertArrayEquals(
+            bytes(0xb0, 0x0f, 0x07, 0xb0, 0x2f, 0x40),
+            HuiHeader.encodeFaderTouch(7, touched = true, ump = false)
+        )
+        assertArrayEquals(
+            bytes(0x20, 0xb0, 0x0f, 0x07, 0x20, 0xb0, 0x2f, 0x00),
+            HuiHeader.encodeFaderTouch(7, touched = false, ump = true)
+        )
+        assertArrayEquals(
+            bytes(0xb0, 0x07, 79, 0xb0, 0x27, 10),
+            HuiHeader.encodeFaderMove(7, 10122, ump = false)
+        )
+        assertArrayEquals(
+            bytes(0x20, 0xb0, 0x00, 0x64, 0x20, 0xb0, 0x20, 0x67),
+            HuiHeader.encodeFaderMove(0, 0x3267, ump = true)
+        )
+        assertNull(HuiHeader.encodeFaderTouch(8, touched = true, ump = false))
+        assertNull(HuiHeader.encodeFaderMove(-1, 0, ump = false))
+        assertNull(HuiHeader.encodeFaderMove(0, 16384, ump = true))
+    }
+
     private fun bytes(vararg ints: Int) = ByteArray(ints.size) { ints[it].toByte() }
 }

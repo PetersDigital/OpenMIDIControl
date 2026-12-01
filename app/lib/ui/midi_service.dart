@@ -296,6 +296,10 @@ class MidiService {
   int _huiSessionRequest = 0;
   HuiHeaderSession? _huiHeader;
   final _huiHeaderChanges = StreamController<int?>.broadcast();
+  final _huiFaderChanges =
+      StreamController<({int strip, int value})?>.broadcast();
+  Stream<({int strip, int value})?> get huiFaderChanges =>
+      _huiFaderChanges.stream;
 
   Stream<int?> get huiHeaderLamps => Stream.multi((listener) {
     final subscription = _huiHeaderChanges.stream.listen(
@@ -334,6 +338,8 @@ class MidiService {
     listener.addSync(hasMcuRoute);
   });
   int? mcuFaderValue(int strip) => _mcuFaders[strip];
+  int? surfaceFaderValue(int strip) =>
+      _huiHeader?.faderValue(strip) ?? mcuFaderValue(strip);
   McuLampState? mcuLampState(int note) => _mcuLamps[note];
   int? mcuTimeDigit(int digit) => _mcuTimeDigits[digit];
   McuVPotRingFeedback? mcuVPotRing(int strip) => _mcuVPotRings[strip];
@@ -495,13 +501,18 @@ class MidiService {
     List<MidiEvent>? generic;
     final previous = header.lamps;
     for (final event in batch) {
-      if (!header.consume(event) &&
+      if (!header.consumeFader(event, _publishHuiFader) &&
+          !header.consume(event) &&
           !(_surfaceDetector?.isPing(event) ?? false)) {
         (generic ??= []).add(event);
       }
     }
     if (header.lamps != previous) _huiHeaderChanges.add(header.lamps);
     if (generic != null) _dispatchGenericIncoming(generic);
+  }
+
+  void _publishHuiFader(int strip, int value) {
+    _huiFaderChanges.add((strip: strip, value: value));
   }
 
   void _dispatchGenericIncoming(List<MidiEvent> events) {
@@ -692,11 +703,20 @@ class MidiService {
     }
   }
 
-  void stopHuiSession() {
+  void stopHuiSession({bool releaseGestures = true}) {
     _huiSessionRequest++;
     if (_huiHeader != null) {
+      if (releaseGestures) {
+        for (final target in _heldMcuGestures.keys.toList(growable: false)) {
+          endMcuGesture(target, _heldMcuGestures[target]!.owner);
+        }
+        _heldMcuGestures.clear();
+      } else {
+        _heldMcuGestures.clear();
+      }
       _huiHeader = null;
       _huiHeaderChanges.add(null);
+      _huiFaderChanges.add(null);
     }
   }
 
@@ -1040,11 +1060,48 @@ class MidiService {
     if (hadRoute) _mcuRouteChanges.add(false);
   }
 
+  void _sendHuiFaderTouch(int generation, int strip, {required bool touched}) {
+    unawaited(
+      _channel
+          .invokeMethod<bool>('sendHuiFaderTouch', {
+            'generation': generation,
+            'strip': strip,
+            'touched': touched,
+          })
+          .catchError((Object _) => false),
+    );
+  }
+
+  void _sendHuiFaderMove(int generation, int strip, int value) {
+    unawaited(
+      _channel
+          .invokeMethod<bool>('sendHuiFaderMove', {
+            'generation': generation,
+            'strip': strip,
+            'value': value,
+          })
+          .catchError((Object _) => false),
+    );
+  }
+
   bool beginMcuGesture(McuActionPayload target, Object owner) {
-    if (!hasMcuRoute || _heldMcuGestures.containsKey(target)) return false;
-    _heldMcuGestures[target] = _HeldMcuGesture(owner);
-    sendMcuSwitch(target, pressed: true);
-    return true;
+    if (_heldMcuGestures.containsKey(target)) return false;
+    if (hasMcuRoute) {
+      _heldMcuGestures[target] = _HeldMcuGesture(owner);
+      sendMcuSwitch(target, pressed: true);
+      return true;
+    }
+    final header = _huiHeader;
+    final strip = target.strip;
+    if (header != null &&
+        target.target == McuTarget.fader &&
+        strip != null &&
+        strip < 8) {
+      _heldMcuGestures[target] = _HeldMcuGesture(owner);
+      _sendHuiFaderTouch(header.generation, strip, touched: true);
+      return true;
+    }
+    return false;
   }
 
   void updateMcuFaderGesture(
@@ -1056,17 +1113,33 @@ class MidiService {
     final gesture = _heldMcuGestures[target];
     if (gesture == null || !identical(gesture.owner, owner)) return;
     gesture.position = value;
-    if (!isFinal) sendMcuFader(target.strip!, value);
+    if (hasMcuRoute) {
+      if (!isFinal) sendMcuFader(target.strip!, value);
+      return;
+    }
+    if (_huiHeader case final header? when !isFinal) {
+      _sendHuiFaderMove(header.generation, target.strip!, value);
+    }
   }
 
   void endMcuGesture(McuActionPayload target, Object owner) {
     final gesture = _heldMcuGestures[target];
     if (gesture == null || !identical(gesture.owner, owner)) return;
     _heldMcuGestures.remove(target);
-    if (gesture.position case final position?) {
-      sendMcuFader(target.strip!, position, isFinal: true);
+    if (hasMcuRoute) {
+      if (gesture.position case final position?) {
+        sendMcuFader(target.strip!, position, isFinal: true);
+      }
+      sendMcuSwitch(target, pressed: false);
+      return;
     }
-    sendMcuSwitch(target, pressed: false);
+    if (_huiHeader case final header?) {
+      final strip = target.strip!;
+      if (gesture.position case final position?) {
+        _sendHuiFaderMove(header.generation, strip, position);
+      }
+      _sendHuiFaderTouch(header.generation, strip, touched: false);
+    }
   }
 
   void sendMcuSwitch(McuActionPayload target, {required bool pressed}) {
@@ -1275,6 +1348,7 @@ class MidiService {
     stopMcuSession();
     stopHuiSession();
     _huiHeaderChanges.close();
+    _huiFaderChanges.close();
     _mcuFeedback.close();
     _mcuRouteChanges.close();
     _mcuStatusChanges.close();
@@ -1902,7 +1976,7 @@ class ConnectedMidiDeviceNotifier extends Notifier<MidiConnectionState> {
           final isTargetDevice = id == null || state.connectedDevice?.id == id;
           if (isTargetDevice) {
             service.stopMcuSession(releaseGestures: false);
-            service.stopHuiSession();
+            service.stopHuiSession(releaseGestures: false);
             service.dropAutoRoute();
             service.dropMidiCiSession();
             service.dropMidiRouteStatus();
@@ -1954,7 +2028,7 @@ class ConnectedMidiDeviceNotifier extends Notifier<MidiConnectionState> {
           // This prevents the overlay from appearing on every app launch when no device is present.
           if (state.connectedDevice != null) {
             service.stopMcuSession(releaseGestures: false);
-            service.stopHuiSession();
+            service.stopHuiSession(releaseGestures: false);
             service.dropAutoRoute();
             service.dropMidiCiSession();
             service.dropMidiRouteStatus();
