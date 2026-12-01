@@ -74,7 +74,7 @@ The trajectory prioritizes architectural purity and deterministic routing before
   - **Batched Wired USB Controller Writes & Adaptive Readouts**: Coalesces up to 8 complete CC messages per Android write in `MainActivity.kt` (flushing before edges and final values), formats context-aware `<=5`-char tabular readouts via `ControlValueFormatter`, and preserves live MIDI sessions across Android Back/Recents transitions via `PopScope` → `moveTaskToBack(true)` + `HybridTouchFader` resume re-sync.
 - **PerformanceTickerMixin Stability**: Centralized lifecycle management for interactive widgets with managed disposal, background recovery, and **safeStartTicker** guards to prevent "already active" or "disposed" assertion crashes during rapid UI updates.
 - **Single Source of Truth (SSoT)**: Migrated all UI components to read MIDI identifiers and behaviors directly from the central `LayoutState` notifier, eliminating redundant state synchronization and configuration drift.
-- **Protocol & Scripting (v0.5.x - v0.6.0)**: Native MCU/HUI support followed by official DAW remote scripts (Ableton/Cubase/Logic).
+- **Protocol & Scripting (v0.5.x - v0.6.0)**: Native MCU support followed by official DAW remote scripts (Ableton/Cubase/Logic).
 - **NDK Fast Path (Conditional, Later)**: High-performance C++ migration will only occur if benchmarks identify Kotlin/JVM as the absolute latency bottleneck after the layout/editor roadmap lands.
 
 Connection lifecycle (text diagram):
@@ -246,7 +246,7 @@ The fader behavior logic (Jump/Hybrid/Catch-up) is centralized. It intercepts bo
 ### 6.6 Surface discovery and endpoint configuration (v0.5.1)
 
 - Android assembles SysEx7 per port and UMP group. Complete SysEx7 frames and four-word Stream packets use a bounded, generation-tagged control channel alongside the Channel Voice path.
-- The selected surface mode and opened transport are independent. Auto uses MCU startup traffic or a sustained HUI heartbeat cadence. HUI replies on the native path. The existing transport grid consumes host lamp updates.
+- The selected surface mode and opened transport are independent. Auto detects MCU startup traffic on the selected bidirectional port. (HUI support was dropped post-`v0.5.1`; OpenMIDIControl is MCU-only moving forward.)
 - MIDI-CI Discovery is gated by build identity and runs on the selected bidirectional route. UMP Stream discovery reports peer protocol and function blocks. Android owns local framing. A compatible virtual peer can be asked to disable JR timestamps.
 - Reconnect clears cached MCU feedback. Host traffic confirms readiness, and individual mixer values remain unknown until fresh feedback arrives. See the [qualification findings](docs/V0.5.1_QUALIFICATION_FINDINGS.md).
 

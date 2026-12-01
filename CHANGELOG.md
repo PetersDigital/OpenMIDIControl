@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on **Keep a Changelog**, and this project adheres to **Semantic Versioning (SemVer)**.
 
+## [Unreleased]
+
+[Full Changelog](https://github.com/PetersDigital/OpenMIDIControl/compare/v0.5.1...HEAD)
+
+### Removed
+
+- Dropped HUI protocol support (native heartbeat, header lamps, faders, and Auto HUI detection). OpenMIDIControl is MCU-only moving forward.
+
 ## [0.5.1] - 2026-12-02
 
 [Full Changelog](https://github.com/PetersDigital/OpenMIDIControl/compare/v0.5.0...v0.5.1)

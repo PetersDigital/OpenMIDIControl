@@ -9,7 +9,7 @@ This document outlines how to execute the test suite and the specific scenarios 
 
 ## v0.5.1 qualification
 
-Run Flutter analysis, the complete Flutter suite, and the module-qualified Android unit suite. See the [v0.5.1 findings](docs/V0.5.1_QUALIFICATION_FINDINGS.md) for the Cubase and Galaxy test matrix, the measured HUI round trip, and the acceptance checks for full MCU reconnect and deeper HUI feedback.
+Run Flutter analysis, the complete Flutter suite, and the module-qualified Android unit suite. See the [v0.5.1 findings](docs/V0.5.1_QUALIFICATION_FINDINGS.md) for the Cubase and Galaxy test matrix and MCU qualification notes (HUI was dropped post-`v0.5.1`; OpenMIDIControl is MCU-only moving forward).
 
 ## 1. Phase A: Kotlin Native Transport & Logic Tests
 

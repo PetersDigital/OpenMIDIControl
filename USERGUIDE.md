@@ -71,9 +71,9 @@ Expected baseline:
 
 ### 4.6 Surface modes (v0.5.1 development build)
 
-In MIDI Settings, choose **Generic**, **MCU**, **HUI**, or **Auto**. MCU and HUI use the existing transport grid and display host lamp feedback. The connection indicator and MIDI Settings show the active transport and protocol. In Cubase, assign both directions of the same port to the chosen surface and exclude it from All MIDI Inputs.
+In MIDI Settings, choose **Generic**, **MCU**, or **Auto** (HUI was dropped post-`v0.5.1`; OpenMIDIControl is MCU-only moving forward). MCU uses the existing transport grid and displays host lamp feedback. The connection indicator and MIDI Settings show the active transport and protocol. In Cubase, assign both directions of the same port to the chosen surface and exclude it from All MIDI Inputs.
 
-After reconnect, MCU faders display a dash until Cubase supplies fresh values. In the tested Cubase projects, **Mackie Control Reset** restored the full set of faders. HUI currently covers heartbeat, transport and cursor controls, and their lamp feedback.
+After reconnect, MCU faders display a dash until Cubase supplies fresh values. In the tested Cubase projects, **Mackie Control Reset** restored the full set of faders.
 
 ## 5. MIDI Mapping Reference (Initial)
 
