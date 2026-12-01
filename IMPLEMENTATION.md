@@ -283,7 +283,7 @@ Gate 0 passed on Cubase 15.0.40.324 and 16.0.5.174 per bench verification (`v0.5
 
 ---
 
-#### ⏳ Current Focus: v0.5.1 – Surface discovery, SysEx7 and UMP endpoint configuration
+#### ✅ v0.5.1 – Surface discovery, SysEx7 and UMP endpoint configuration
 
 **Deliverable:** a reconnect-safe session that identifies MCU or HUI on a selected surface port and reports the opened MIDI transport and protocol. Begin with directional startup captures from Cubase 15 and 16. [Detailed phases, packets and exit tests](docs/V0.5.x-V0.6.x_IMPLEMENTATION.md#v051-discovery-and-handshake)
 
@@ -298,7 +298,7 @@ Gate 0 passed on Cubase 15.0.40.324 and 16.0.5.174 per bench verification (`v0.5
 
 ---
 
-#### ⏱️ v0.5.2 – MCU displays, metering and bank feedback
+#### ⏳ Current Focus: v0.5.2 – MCU displays, metering and bank feedback
 
 **Deliverable:** responsive host-driven feedback for the eight-strip surface across selection, automation and channel/bank changes. [Decoder contracts and Cubase fixtures](docs/V0.5.x-V0.6.x_IMPLEMENTATION.md#v052-studio-feedback)
 

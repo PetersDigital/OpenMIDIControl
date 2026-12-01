@@ -5,7 +5,7 @@ name: app
 description: "OpenMIDIControl - A touch-first, low-latency MIDI control surface."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
-publish_to: 'none' # Remove this line if you wish to publish to pub.dev
+publish_to: "none" # Remove this line if you wish to publish to pub.dev
 
 # The following defines the version and build number for your application.
 # A version number is three numbers separated by dots, like 1.2.43
@@ -22,11 +22,11 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 #
 # IMPORTANT: When updating the version below, ALSO update `.version` at the
 # project root to keep CD workflows in sync (beta/RC tag generation).
-version: 0.5.0
+version: 0.5.1
 
 environment:
   sdk: ^3.11.0
-  flutter: '>=3.41.0'
+  flutter: ">=3.41.0"
 
 # Dependencies specify other packages that your package needs in order to work.
 # To automatically upgrade your package dependencies to the latest versions
@@ -64,7 +64,6 @@ dev_dependencies:
 
 # The following section is specific to Flutter packages.
 flutter:
-
   # The following line ensures that the Material Icons font is
   # included with your application, so that you can use the icons in
   # the material Icons class.
@@ -84,9 +83,9 @@ flutter:
         - asset: assets/fonts/DSEG7Modern-Regular.ttf
         - asset: assets/fonts/DSEG7Modern-Bold.ttf
           weight: 700
-    - family: 'Inter'
+    - family: "Inter"
       fonts:
         - asset: assets/fonts/Inter-Variable.ttf
-    - family: 'Space Grotesk'
+    - family: "Space Grotesk"
       fonts:
         - asset: assets/fonts/SpaceGrotesk-Variable.ttf
