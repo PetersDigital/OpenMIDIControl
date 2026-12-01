@@ -243,6 +243,13 @@ In v0.1.5, the app maintains a "Last Known Good" metadata fingerprint. This allo
 
 The fader behavior logic (Jump/Hybrid/Catch-up) is centralized. It intercepts both local touch deltas and external MIDI CC updates, ensuring that the console logic is consistent regardless of the data source.
 
+### 6.6 Surface discovery and endpoint configuration (v0.5.1)
+
+- Android assembles SysEx7 per port and UMP group. Complete SysEx7 frames and four-word Stream packets use a bounded, generation-tagged control channel alongside the Channel Voice path.
+- The selected surface mode and opened transport are independent. Auto uses MCU startup traffic or a sustained HUI heartbeat cadence. HUI replies on the native path. The existing transport grid consumes host lamp updates.
+- MIDI-CI Discovery is gated by build identity and runs on the selected bidirectional route. UMP Stream discovery reports peer protocol and function blocks. Android owns local framing. A compatible virtual peer can be asked to disable JR timestamps.
+- Reconnect clears cached MCU feedback. Host traffic confirms readiness, and individual mixer values remain unknown until fresh feedback arrives. See the [qualification findings](docs/V0.5.1_QUALIFICATION_FINDINGS.md).
+
 ## 7. Connection Lifecycle
 
 1. Initialize ports and start listeners.

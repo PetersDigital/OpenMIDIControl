@@ -18,7 +18,7 @@ OpenMIDIControl is a performance-first, multi-touch MIDI control surface.
 ## Current Status
 
 - **v0.5.0** is the current released milestone (**Basic MCU Protocol Mapping & Native High-Res UMP**), adding 64-bit `MT=0x4` / 14-bit UMP transport, the pure-Dart `McuCodec` / `McuProtocolNode` engine, persistent Generic/MCU mode selection, the `MCU 8-Track Mixer` starter template, adaptive `ControlValueFormatter` readouts, batched wired USB MIDI 1.0 controller writes, and Android Back/Recents session preservation.
-- Next focus: **v0.5.1** (**Surface Discovery, SysEx7 & UMP Endpoint Configuration** — bidirectional DAW SysEx handshake, LCD scribble-strip decoding, and HUI support).
+- **v0.5.1** is in development on `dev`. It adds HUI and Auto surface modes, bidirectional SysEx7, MIDI-CI Discovery, and UMP endpoint discovery. See the [bench findings](docs/V0.5.1_QUALIFICATION_FINDINGS.md) for verified behavior and the remaining MCU reconnect and HUI mixer work.
 - See [IMPLEMENTATION.md](IMPLEMENTATION.md) for the detailed phased roadmap.
 
 ## Core Docs
