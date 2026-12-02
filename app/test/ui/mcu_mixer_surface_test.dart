@@ -3,6 +3,7 @@
 
 import 'dart:typed_data';
 
+import 'package:app/core/models/action_payload.dart';
 import 'package:app/core/models/page_templates.dart';
 import 'package:app/ui/diagnostics/diagnostics_console.dart';
 import 'package:app/ui/editor_state.dart';
@@ -11,6 +12,7 @@ import 'package:app/ui/layout_state.dart';
 import 'package:app/ui/midi_service.dart';
 import 'package:app/ui/open_midi_screen.dart';
 import 'package:app/ui/widgets/endless_encoder.dart';
+import 'package:app/ui/widgets/mcu_meter_bar.dart';
 import 'package:app/ui/widgets/mcu_timecode_display.dart';
 import 'package:app/ui/widgets/midi_buttons.dart';
 import 'package:flutter/services.dart';
@@ -682,4 +684,82 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('000.00.00.021'), findsNothing);
   });
+
+  testWidgets(
+    'navigateMcuBank releases held touch, scrubs overload, and sends shift',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
+      const eventsChannel = EventChannel(
+        'com.petersdigital.openmidicontrol/midi_events',
+      );
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      late MockStreamHandlerEventSink native;
+      final sentPackets = <int>[];
+      messenger.setMockStreamHandler(
+        eventsChannel,
+        MockStreamHandler.inline(
+          onListen: (_, sink) {
+            native = sink;
+          },
+        ),
+      );
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'getMcuRouteGeneration') return 42;
+        if (call.method == 'sendMcuBatch') {
+          final data = call.arguments['events'] as Int64List;
+          sentPackets.addAll([
+            for (var i = 0; i < data.length; i += 2) data[i],
+          ]);
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockStreamHandler(eventsChannel, null);
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+
+      final midi = MidiService(useBackgroundWorker: false);
+      addTearDown(midi.dispose);
+      final container = ProviderContainer.test(
+        overrides: [midiServiceProvider.overrideWithValue(midi)],
+      );
+      await midi.setMcuMode(true);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            home: Scaffold(
+              body: Column(children: [Expanded(child: McuMeterBar(strip: 2))]),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Latch overload on strip 2 and hold fader 0 touch.
+      native.success(Int64List.fromList([-2, 42, 1, 0x20D02E00, 0, 1]));
+      await tester.pump();
+      await tester.pump();
+      expect(find.bySemanticsLabel('Meter overload'), findsOneWidget);
+
+      final owner = Object();
+      expect(
+        midi.beginMcuGesture(const McuActionPayload.fader(0), owner),
+        isTrue,
+      );
+      sentPackets.clear();
+
+      expect(midi.navigateMcuBank(TransportAction.bankRight), isTrue);
+      await tester.pump();
+      await tester.pump();
+
+      expect(midi.mcuBankGeneration, 1);
+      expect(find.bySemanticsLabel('Meter overload'), findsNothing);
+      // Released fader 0 touch (0x20806800) before Bank Right (0x20902F7F, 0x20802F00)
+      expect(sentPackets, [0x20806800, 0x20902F7F, 0x20802F00]);
+    },
+  );
 }

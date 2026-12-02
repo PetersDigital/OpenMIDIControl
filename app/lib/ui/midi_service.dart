@@ -22,6 +22,7 @@ import '../core/protocol/surface_detector.dart';
 import '../core/protocol/mcu/mcu_codec.dart';
 import '../core/protocol/mcu/mcu_lcd_state.dart';
 import '../core/protocol/mcu/mcu_meter_state.dart';
+import '../core/protocol/mcu/mcu_surface_controller.dart';
 import '../core/protocol/mcu/mcu_timecode_state.dart';
 import '../core/protocol/mcu/mcu_protocol_node.dart';
 import '../core/router/midi_router.dart';
@@ -281,13 +282,7 @@ class MidiService {
   final _mcuRouteChanges = StreamController<bool>.broadcast();
   final _mcuStatusChanges = StreamController<McuSessionStatus>.broadcast();
   McuSessionStatus _mcuStatus = McuSessionStatus.disconnected;
-  final _mcuFaders = <int, int>{};
-  final _mcuLamps = <int, McuLampState>{};
-  final _mcuTimeDigits = <int, int>{};
-  final _mcuVPotRings = <int, McuVPotRingFeedback>{};
-  final _mcuLcd = McuLcdBuffer();
-  final _mcuMeters = McuMeterBuffer();
-  final _mcuTimecode = McuTimecodeBuffer();
+  final _mcuSurface = McuSurfaceController();
   final _heldMcuGestures = <McuActionPayload, _HeldMcuGesture>{};
   McuProtocolNode? _mcuProtocol;
   int _mcuSessionRequest = 0;
@@ -324,13 +319,14 @@ class MidiService {
     listener.onCancel = subscription.cancel;
     listener.addSync(hasMcuRoute);
   });
-  int? mcuFaderValue(int strip) => _mcuFaders[strip];
-  McuLampState? mcuLampState(int note) => _mcuLamps[note];
-  int? mcuTimeDigit(int digit) => _mcuTimeDigits[digit];
-  McuVPotRingFeedback? mcuVPotRing(int strip) => _mcuVPotRings[strip];
-  McuLcdStrip? mcuLcdStrip(int strip) => _mcuLcd.strip(strip);
-  McuMeterState? mcuMeterState(int strip) => _mcuMeters.strip(strip);
-  McuTimecodeState? get mcuTimecode => _mcuTimecode.snapshot();
+  int? mcuFaderValue(int strip) => _mcuSurface.faderValue(strip);
+  McuLampState? mcuLampState(int note) => _mcuSurface.lampState(note);
+  int? mcuTimeDigit(int digit) => _mcuSurface.timeDigit(digit);
+  McuVPotRingFeedback? mcuVPotRing(int strip) => _mcuSurface.vPotRing(strip);
+  McuLcdStrip? mcuLcdStrip(int strip) => _mcuSurface.lcdStrip(strip);
+  McuMeterState? mcuMeterState(int strip) => _mcuSurface.meterState(strip);
+  McuTimecodeState? get mcuTimecode => _mcuSurface.timecode;
+  int get mcuBankGeneration => _mcuSurface.bankGeneration;
   int get currentStopwatchMs => _stopwatch.elapsedMilliseconds;
 
   late final StreamController<Map<String, dynamic>> _uiStateController;
@@ -447,18 +443,12 @@ class MidiService {
                   protocol.group == frame.group) {
                 if (McuCodec.isStartupNotification(frame.payload)) {
                   _setMcuStatus(McuSessionStatus.hostResponding);
-                } else if (McuLcdBuffer.isLcdPayload(frame.payload)) {
-                  _setMcuStatus(McuSessionStatus.hostResponding);
-                  final dirtyMask = _mcuLcd.applySysEx(frame.payload);
-                  for (
-                    var strip = 0;
-                    strip < McuLcdBuffer.stripCount;
-                    strip++
-                  ) {
-                    if ((dirtyMask & (1 << strip)) != 0) {
-                      _mcuFeedback.add(
-                        McuLcdFeedback(strip, _mcuLcd.strip(strip)!),
-                      );
+                } else {
+                  final events = _mcuSurface.handleSysEx(frame.payload);
+                  if (events.isNotEmpty) {
+                    _setMcuStatus(McuSessionStatus.hostResponding);
+                    for (final event in events) {
+                      _mcuFeedback.add(event);
                     }
                   }
                 }
@@ -616,36 +606,12 @@ class MidiService {
       onGenericEvents: _dispatchGenericIncoming,
       onFeedback: (feedback) {
         _setMcuStatus(McuSessionStatus.hostResponding);
-        switch (feedback) {
-          case McuFaderFeedback(:final strip, :final value):
-            _mcuFaders[strip] = value;
-          case McuLampFeedback(:final note, :final state):
-            _mcuLamps[note] = state;
-          case McuTimeDigitFeedback(:final digit, :final value):
-            _mcuTimeDigits[digit] = value;
-            if (_mcuTimecode.apply(digit, value)) {
-              final snapshot = _mcuTimecode.snapshot();
-              if (snapshot != null) {
-                _mcuFeedback.add(McuTimecodeFeedback(snapshot));
-              }
-            }
-          case McuVPotRingFeedback(:final strip):
-            _mcuVPotRings[strip] = feedback;
-          case McuMeterFeedback(:final strip, :final code):
-            final updated = _mcuMeters.apply(
-              strip,
-              code,
-              _stopwatch.elapsedMilliseconds,
-            );
-            if (updated != null) {
-              _mcuFeedback.add(McuMeterFeedback(strip, code, state: updated));
-            }
-            return;
-          case McuLcdFeedback():
-          case McuTimecodeFeedback():
-            break;
+        for (final event in _mcuSurface.handleVoiceFeedback(
+          feedback,
+          _stopwatch.elapsedMilliseconds,
+        )) {
+          _mcuFeedback.add(event);
         }
-        _mcuFeedback.add(feedback);
       },
     );
     _mcuIngress.addNode('protocol', protocol);
@@ -918,14 +884,30 @@ class MidiService {
     final sink = outgoingRouter.getNode('mcuNativeSink');
     if (sink is NativeTransportSinkNode) sink.dispose();
     outgoingRouter.removeNode('mcuNativeSink');
-    _mcuFaders.clear();
-    _mcuLamps.clear();
-    _mcuTimeDigits.clear();
-    _mcuVPotRings.clear();
-    _mcuLcd.clear();
-    _mcuMeters.clear();
-    _mcuTimecode.clear();
+    _mcuSurface.clear();
     if (hadRoute) _mcuRouteChanges.add(false);
+  }
+
+  /// Releases held MCU touches, scrubs meters/overloads, and sends bank/channel
+  /// navigation (`bankLeft`, `bankRight`, `channelLeft`, `channelRight`).
+  bool navigateMcuBank(TransportAction action) {
+    if (!hasMcuRoute) return false;
+    if (action != TransportAction.bankLeft &&
+        action != TransportAction.bankRight &&
+        action != TransportAction.channelLeft &&
+        action != TransportAction.channelRight) {
+      return false;
+    }
+    for (final target in _heldMcuGestures.keys.toList(growable: false)) {
+      endMcuGesture(target, _heldMcuGestures[target]!.owner);
+    }
+    for (final event in _mcuSurface.beginBankShift(
+      _stopwatch.elapsedMilliseconds,
+    )) {
+      _mcuFeedback.add(event);
+    }
+    tapMcuSwitch(McuActionPayload.transport(action));
+    return true;
   }
 
   bool beginMcuGesture(McuActionPayload target, Object owner) {
