@@ -43,6 +43,16 @@ final class McuLcdBuffer {
   static const stripCount = 8;
 
   final Uint8List _cells = Uint8List(cellCount)..fillRange(0, cellCount, 0x20);
+
+  String get fullRow0 => String.fromCharCodes(_cells.sublist(0, rowWidth));
+
+  bool get isNonPrimaryPanPage {
+    final row0 = fullRow0;
+    if (!row0.contains('Pan')) return false;
+    return row0.contains('Front-Rear') ||
+        (row0.contains('Page:') && !row0.contains('Page:01/'));
+  }
+
   int _touchedStripMask = 0;
   int _clippedBytes = 0;
 

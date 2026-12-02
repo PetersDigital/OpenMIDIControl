@@ -72,6 +72,8 @@ abstract final class McuCodec {
   static const trackCount = 8;
   static const faderMax = 0x3FFF;
   static const panAssignNote = 0x2A;
+  static const pageLeftNote = 0x30;
+  static const shiftNote = 0x46;
   static const _touchBase = 0x68;
   static const _vPotTurnBase = 0x10;
   static const _vPotPushBase = 0x20;
@@ -105,7 +107,7 @@ abstract final class McuCodec {
     TransportAction.channelLeft: 0x30,
     TransportAction.channelRight: 0x31,
   };
-  static final _lampNotes = _transportNotes.values.toSet();
+  static final _lampNotes = {..._transportNotes.values, panAssignNote};
 
   static const headerActions = [
     TransportAction.rewind,
@@ -248,6 +250,16 @@ abstract final class McuCodec {
   }) => [
     _voice(0x90, panAssignNote, 127, timestamp, group, isFinal: true),
     _voice(0x80, panAssignNote, 0, timestamp, group, isFinal: true),
+  ];
+
+  static List<MidiEvent> firstParameterPageChord({
+    required int timestamp,
+    int group = 0,
+  }) => [
+    _voice(0x90, shiftNote, 127, timestamp, group, isFinal: true),
+    _voice(0x90, pageLeftNote, 127, timestamp, group, isFinal: true),
+    _voice(0x80, pageLeftNote, 0, timestamp, group, isFinal: true),
+    _voice(0x80, shiftNote, 0, timestamp, group, isFinal: true),
   ];
 
   static MidiEvent _voice(

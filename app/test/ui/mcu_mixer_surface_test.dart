@@ -808,4 +808,97 @@ void main() {
       ]);
     },
   );
+
+  testWidgets(
+    'MCU session self-heals non-primary Pan Page:02/02 without blind 0x2A tap',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
+      const eventsChannel = EventChannel(
+        'com.petersdigital.openmidicontrol/midi_events',
+      );
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      late MockStreamHandlerEventSink native;
+      final packets = <int>[];
+      messenger.setMockStreamHandler(
+        eventsChannel,
+        MockStreamHandler.inline(
+          onListen: (_, sink) {
+            native = sink;
+          },
+        ),
+      );
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'getMcuRouteGeneration') return 42;
+        if (call.method == 'sendMcuBatch') {
+          final data = call.arguments['events'] as Int64List;
+          packets.addAll([for (var i = 0; i < data.length; i += 2) data[i]]);
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockStreamHandler(eventsChannel, null);
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+
+      final midi = MidiService(useBackgroundWorker: false);
+      addTearDown(midi.dispose);
+      final container = ProviderContainer.test(
+        overrides: [midiServiceProvider.overrideWithValue(midi)],
+      );
+      expect(await midi.startMcuSession(), isTrue);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: Scaffold(body: SizedBox.shrink())),
+        ),
+      );
+      await tester.pump();
+      expect(packets, isEmpty);
+
+      // Primary Pan Page:01/02 does not trigger a reset chord.
+      native.success({
+        'type': 'sysex7',
+        'generation': 42,
+        'sequence': 1,
+        'group': 0,
+        'timestampNs': 1,
+        'payload': Uint8List.fromList([
+          0,
+          0,
+          0x66,
+          0x14,
+          0x12,
+          0,
+          ...'Pan            Left-Right              Page:01/02       '
+              .codeUnits,
+        ]),
+      });
+      await tester.pump();
+      expect(packets, isEmpty);
+
+      // Non-primary Pan Page:02/02 (Front-Rear) triggers SHIFT+0x30 once.
+      native.success({
+        'type': 'sysex7',
+        'generation': 42,
+        'sequence': 2,
+        'group': 0,
+        'timestampNs': 2,
+        'payload': Uint8List.fromList([
+          0,
+          0,
+          0x66,
+          0x14,
+          0x12,
+          0,
+          ...'Pan            Front-Rear              Page:02/02       '
+              .codeUnits,
+        ]),
+      });
+      await tester.pump();
+      expect(packets, [0x2090467F, 0x2090307F, 0x20803000, 0x20804600]);
+    },
+  );
 }

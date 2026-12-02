@@ -26,6 +26,7 @@ final class McuSurfaceController {
   McuLcdStrip? lcdStrip(int strip) => _lcd.strip(strip);
   McuMeterState? meterState(int strip) => _meters.strip(strip);
   McuTimecodeState? get timecode => _timecode.snapshot();
+  bool get isNonPrimaryPanPage => _lcd.isNonPrimaryPanPage;
   int get bankGeneration => _bankGeneration;
   int get pendingBankShifts => _pendingBankShifts;
 

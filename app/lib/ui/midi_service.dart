@@ -283,6 +283,7 @@ class MidiService {
   final _mcuStatusChanges = StreamController<McuSessionStatus>.broadcast();
   McuSessionStatus _mcuStatus = McuSessionStatus.disconnected;
   final _mcuSurface = McuSurfaceController();
+  int _lastPanPageResetMs = -10000;
   final _heldMcuGestures = <McuActionPayload, _HeldMcuGesture>{};
   McuProtocolNode? _mcuProtocol;
   int _mcuSessionRequest = 0;
@@ -450,6 +451,21 @@ class MidiService {
                     for (final event in events) {
                       _mcuFeedback.add(event);
                     }
+                    if (_mcuSurface.isNonPrimaryPanPage) {
+                      if (_mcuProtocol case final protocol?) {
+                        final nowMs = _stopwatch.elapsedMilliseconds;
+                        if (nowMs - _lastPanPageResetMs >= 500) {
+                          _lastPanPageResetMs = nowMs;
+                          outgoingRouter.process(
+                            'mcuNativeSink',
+                            McuCodec.firstParameterPageChord(
+                              timestamp: nowMs,
+                              group: protocol.group,
+                            ),
+                          );
+                        }
+                      }
+                    }
                   }
                 }
               }
@@ -596,13 +612,6 @@ class MidiService {
       return false;
     }
     _bindMcuSession(generation, group);
-    outgoingRouter.process(
-      'mcuNativeSink',
-      McuCodec.panAssignTap(
-        timestamp: _stopwatch.elapsedMilliseconds,
-        group: group,
-      ),
-    );
     return true;
   }
 
@@ -892,6 +901,7 @@ class MidiService {
     if (sink is NativeTransportSinkNode) sink.dispose();
     outgoingRouter.removeNode('mcuNativeSink');
     _mcuSurface.clear();
+    _lastPanPageResetMs = -10000;
     if (hadRoute) _mcuRouteChanges.add(false);
   }
 
