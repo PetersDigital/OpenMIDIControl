@@ -389,4 +389,163 @@ void main() {
     await tester.pump();
     expect(moveToBackgroundCalls, 1);
   });
+
+  testWidgets('MCU LCD SysEx7 updates strip label and clears on route stop', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(384, 832);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({});
+    const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
+    const eventsChannel = EventChannel(
+      'com.petersdigital.openmidicontrol/midi_events',
+    );
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    late MockStreamHandlerEventSink native;
+    messenger.setMockStreamHandler(
+      eventsChannel,
+      MockStreamHandler.inline(
+        onListen: (_, sink) {
+          native = sink;
+        },
+      ),
+    );
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getMcuRouteGeneration') return 42;
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockStreamHandler(eventsChannel, null);
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+
+    final midi = MidiService(useBackgroundWorker: false);
+    addTearDown(midi.dispose);
+    final container = ProviderContainer.test(
+      overrides: [midiServiceProvider.overrideWithValue(midi)],
+    );
+    container
+        .read(layoutStateProvider.notifier)
+        .addPageFromTemplate(
+          FactoryPageTemplates.byId(PageTemplateId.mcuMixer8Track),
+        );
+    await midi.setMcuMode(true);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: Scaffold(body: PerformanceZone(isMobile: true)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('CH 1'), findsOneWidget);
+    expect(find.text('CH 2'), findsOneWidget);
+
+    // Mismatched generation & group are ignored.
+    native.success({
+      'type': 'sysex7',
+      'generation': 41,
+      'sequence': 1,
+      'group': 0,
+      'timestampNs': 1,
+      'payload': Uint8List.fromList([
+        0,
+        0,
+        0x66,
+        0x14,
+        0x12,
+        0,
+        ...'Wrong'.codeUnits,
+      ]),
+    });
+    native.success({
+      'type': 'sysex7',
+      'generation': 42,
+      'sequence': 2,
+      'group': 1,
+      'timestampNs': 2,
+      'payload': Uint8List.fromList([
+        0,
+        0,
+        0x66,
+        0x14,
+        0x12,
+        0,
+        ...'Wrong'.codeUnits,
+      ]),
+    });
+    await tester.pump();
+    expect(find.text('Wrong'), findsNothing);
+
+    // Matching generation & group updates strip 1 only.
+    native.success({
+      'type': 'sysex7',
+      'generation': 42,
+      'sequence': 3,
+      'group': 0,
+      'timestampNs': 3,
+      'payload': Uint8List.fromList([
+        0,
+        0,
+        0x66,
+        0x14,
+        0x12,
+        0,
+        ...'Kick   '.codeUnits,
+      ]),
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Kick'), findsOneWidget);
+    expect(find.text('CH 1'), findsNothing);
+    expect(find.text('CH 2'), findsOneWidget);
+
+    // Cubase-style row 0 banner + row 1 track name prefers row 1.
+    native.success({
+      'type': 'sysex7',
+      'generation': 42,
+      'sequence': 4,
+      'group': 0,
+      'timestampNs': 4,
+      'payload': Uint8List.fromList([
+        0,
+        0,
+        0x66,
+        0x14,
+        0x12,
+        0,
+        ...'Pan    '.codeUnits,
+      ]),
+    });
+    native.success({
+      'type': 'sysex7',
+      'generation': 42,
+      'sequence': 5,
+      'group': 0,
+      'timestampNs': 5,
+      'payload': Uint8List.fromList([
+        0,
+        0,
+        0x66,
+        0x14,
+        0x12,
+        56,
+        ...'Audi01 '.codeUnits,
+      ]),
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Audi01'), findsOneWidget);
+    expect(find.text('Pan'), findsNothing);
+
+    // Stopping MCU route restores fallback label.
+    midi.stopMcuSession(releaseGestures: false);
+    await tester.pumpAndSettle();
+    expect(find.text('Kick'), findsNothing);
+    expect(find.text('CH 1'), findsOneWidget);
+  });
 }

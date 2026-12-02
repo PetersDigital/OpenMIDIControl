@@ -3,6 +3,7 @@
 
 import '../../models/action_payload.dart';
 import '../../models/midi_event.dart';
+import 'mcu_lcd_state.dart';
 
 enum McuLampState { off, flashing, on }
 
@@ -40,6 +41,13 @@ final class McuVPotRingFeedback extends McuFeedback {
   bool get indicatorLit => (rawValue & 0x40) != 0;
   int get mode => (rawValue >>> 4) & 0x03;
   int get position => rawValue & 0x0F;
+}
+
+final class McuLcdFeedback extends McuFeedback {
+  const McuLcdFeedback(this.strip, this.lcd);
+
+  final int strip;
+  final McuLcdStrip lcd;
 }
 
 abstract final class McuCodec {

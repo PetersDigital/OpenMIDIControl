@@ -20,6 +20,7 @@ import '../core/protocol/midi_ci/midi_ci_discovery_session.dart';
 import '../core/protocol/ump/ump_endpoint_session.dart';
 import '../core/protocol/surface_detector.dart';
 import '../core/protocol/mcu/mcu_codec.dart';
+import '../core/protocol/mcu/mcu_lcd_state.dart';
 import '../core/protocol/mcu/mcu_protocol_node.dart';
 import '../core/router/midi_router.dart';
 import '../core/router/nodes/native_transport_sink_node.dart';
@@ -282,6 +283,7 @@ class MidiService {
   final _mcuLamps = <int, McuLampState>{};
   final _mcuTimeDigits = <int, int>{};
   final _mcuVPotRings = <int, McuVPotRingFeedback>{};
+  final _mcuLcd = McuLcdBuffer();
   final _heldMcuGestures = <McuActionPayload, _HeldMcuGesture>{};
   McuProtocolNode? _mcuProtocol;
   int _mcuSessionRequest = 0;
@@ -322,6 +324,7 @@ class MidiService {
   McuLampState? mcuLampState(int note) => _mcuLamps[note];
   int? mcuTimeDigit(int digit) => _mcuTimeDigits[digit];
   McuVPotRingFeedback? mcuVPotRing(int strip) => _mcuVPotRings[strip];
+  McuLcdStrip? mcuLcdStrip(int strip) => _mcuLcd.strip(strip);
 
   late final StreamController<Map<String, dynamic>> _uiStateController;
   Stream<Map<String, dynamic>> get uiStateUpdates => _uiStateController.stream;
@@ -434,9 +437,24 @@ class MidiService {
               final protocol = _mcuProtocol;
               if (protocol != null &&
                   protocol.sourceId == 'android:${frame.generation}' &&
-                  protocol.group == frame.group &&
-                  McuCodec.isStartupNotification(frame.payload)) {
-                _setMcuStatus(McuSessionStatus.hostResponding);
+                  protocol.group == frame.group) {
+                if (McuCodec.isStartupNotification(frame.payload)) {
+                  _setMcuStatus(McuSessionStatus.hostResponding);
+                } else if (McuLcdBuffer.isLcdPayload(frame.payload)) {
+                  _setMcuStatus(McuSessionStatus.hostResponding);
+                  final dirtyMask = _mcuLcd.applySysEx(frame.payload);
+                  for (
+                    var strip = 0;
+                    strip < McuLcdBuffer.stripCount;
+                    strip++
+                  ) {
+                    if ((dirtyMask & (1 << strip)) != 0) {
+                      _mcuFeedback.add(
+                        McuLcdFeedback(strip, _mcuLcd.strip(strip)!),
+                      );
+                    }
+                  }
+                }
               }
               _sysEx7Controller.add(frame);
             }
@@ -600,6 +618,8 @@ class MidiService {
             _mcuTimeDigits[digit] = value;
           case McuVPotRingFeedback(:final strip):
             _mcuVPotRings[strip] = feedback;
+          case McuLcdFeedback():
+            break;
         }
         _mcuFeedback.add(feedback);
       },
@@ -878,6 +898,7 @@ class MidiService {
     _mcuLamps.clear();
     _mcuTimeDigits.clear();
     _mcuVPotRings.clear();
+    _mcuLcd.clear();
     if (hadRoute) _mcuRouteChanges.add(false);
   }
 
