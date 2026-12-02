@@ -596,6 +596,13 @@ class MidiService {
       return false;
     }
     _bindMcuSession(generation, group);
+    outgoingRouter.process(
+      'mcuNativeSink',
+      McuCodec.panAssignTap(
+        timestamp: _stopwatch.elapsedMilliseconds,
+        group: group,
+      ),
+    );
     return true;
   }
 
@@ -891,6 +898,14 @@ class MidiService {
   /// Releases held MCU touches, scrubs meters/overloads, and sends bank/channel
   /// navigation (`bankLeft`, `bankRight`, `channelLeft`, `channelRight`).
   bool navigateMcuBank(TransportAction action) {
+    if (!beginMcuBankNavigation(action)) return false;
+    endMcuBankNavigation(action);
+    return true;
+  }
+
+  /// Begins a press-and-hold bank/channel navigation event, releasing held
+  /// touches and scrubbing meters before sending the Note On edge.
+  bool beginMcuBankNavigation(TransportAction action) {
     if (!hasMcuRoute) return false;
     if (action != TransportAction.bankLeft &&
         action != TransportAction.bankRight &&
@@ -906,8 +921,13 @@ class MidiService {
     )) {
       _mcuFeedback.add(event);
     }
-    tapMcuSwitch(McuActionPayload.transport(action));
+    sendMcuSwitch(McuActionPayload.transport(action), pressed: true);
     return true;
+  }
+
+  /// Completes a bank/channel navigation event by sending the Note Off edge.
+  void endMcuBankNavigation(TransportAction action) {
+    sendMcuSwitch(McuActionPayload.transport(action), pressed: false);
   }
 
   bool beginMcuGesture(McuActionPayload target, Object owner) {

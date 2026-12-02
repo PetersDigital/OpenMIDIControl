@@ -33,6 +33,19 @@ final class McuMeterState {
     return (level - (elapsed ~/ decayMsPerSegment)).clamp(0, maxLevel);
   }
 
+  double decayedLevelDouble(
+    int nowMs, {
+    int decayMsPerSegment = defaultDecayMsPerSegment,
+  }) {
+    if (level <= 0) return 0.0;
+    final elapsed = nowMs - updatedAtMs;
+    if (elapsed <= 0) return level.toDouble();
+    return (level - (elapsed / decayMsPerSegment)).clamp(
+      0.0,
+      maxLevel.toDouble(),
+    );
+  }
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||

@@ -313,6 +313,7 @@ void main() {
         final service = MidiService(useBackgroundWorker: false);
         addTearDown(service.dispose);
         expect(await service.startMcuSession(), isTrue);
+        outbound.clear();
 
         const fader = McuActionPayload.fader(0);
         service.sendMcuSwitch(fader, pressed: true);

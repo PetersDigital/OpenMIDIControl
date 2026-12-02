@@ -38,6 +38,7 @@ import 'layout_state.dart';
 import 'editor_state.dart';
 import 'side_panel_state.dart';
 import 'widgets/dynamic_grid_renderer.dart';
+import 'widgets/mcu_mixer_surface.dart';
 import 'widgets/performance_grid_viewport.dart';
 import 'editor/widget_palette_panel.dart';
 import 'editor/page_settings_panel.dart';
@@ -1425,6 +1426,7 @@ class _PerformanceZoneState extends ConsumerState<PerformanceZone> {
     });
 
     final isScrollable = pages.length > 4 || canPan;
+    final isEditorMode = ref.watch(editorModeProvider);
 
     return Column(
       children: [
@@ -1496,6 +1498,14 @@ class _PerformanceZoneState extends ConsumerState<PerformanceZone> {
                     children: pages.asMap().entries.map((entry) {
                       final index = entry.key;
                       final page = entry.value;
+                      if (!isEditorMode && isMcuMixerPage(page)) {
+                        return McuMixerSurface(
+                          key: ValueKey('mcu_surface_${page.id}'),
+                          pageId: page.id,
+                          isActive: currentPage == index,
+                          isMobile: widget.isMobile,
+                        );
+                      }
                       return DynamicGridRenderer(
                         key: ValueKey(page.id),
                         controls: page.controls,

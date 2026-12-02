@@ -7,14 +7,13 @@ import 'package:app/core/models/action_payload.dart';
 import 'package:app/core/models/page_templates.dart';
 import 'package:app/ui/diagnostics/diagnostics_console.dart';
 import 'package:app/ui/editor_state.dart';
-import 'package:app/ui/hybrid_touch_fader.dart';
 import 'package:app/ui/layout_state.dart';
 import 'package:app/ui/midi_service.dart';
 import 'package:app/ui/open_midi_screen.dart';
 import 'package:app/ui/widgets/endless_encoder.dart';
 import 'package:app/ui/widgets/mcu_meter_bar.dart';
+import 'package:app/ui/widgets/mcu_mixer_surface.dart';
 import 'package:app/ui/widgets/mcu_timecode_display.dart';
-import 'package:app/ui/widgets/midi_buttons.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -50,7 +49,7 @@ void main() {
         overrides: [midiServiceProvider.overrideWithValue(midi)],
       );
       final layout = container.read(layoutStateProvider.notifier);
-      final page = layout.addPageFromTemplate(
+      layout.addPageFromTemplate(
         FactoryPageTemplates.byId(PageTemplateId.mcuMixer8Track),
       );
       expect(await midi.startMcuSession(), isTrue);
@@ -65,12 +64,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-
-      final knobs = find.byType(EndlessEncoderWidget).hitTestable();
-      await tester.tap(knobs.first);
-      expect(packets, [0x2090207F, 0x20802000]);
       packets.clear();
 
+      final knobs = find.byType(EndlessEncoderWidget).hitTestable();
       final knob = tester.getRect(knobs.first);
       final rotation = await tester.startGesture(
         knob.center + Offset(0, knob.height * 0.3),
@@ -83,17 +79,12 @@ void main() {
       expect(packets.every((word) => word & 0xFFFFFF00 == 0x20B01000), isTrue);
       packets.clear();
 
-      final mute = page.controls.firstWhere(
-        (control) => control.id.startsWith('mcu_mute'),
-      );
-      final muteWidget = find.byWidgetPredicate(
-        (widget) => widget is Trigger && widget.controlId == mute.id,
-      );
+      final muteWidget = find.text('M').first;
       await tester.tap(muteWidget);
       expect(packets, [0x2090107F, 0x20801000]);
       packets.clear();
 
-      final faders = find.byType(HybridTouchFader).hitTestable();
+      final faders = find.byType(McuLineFader).hitTestable();
       final first = tester.getRect(faders.at(0));
       final second = tester.getRect(faders.at(1));
       final left = await tester.startGesture(first.center);
@@ -185,17 +176,17 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.bySemanticsLabel('Monitor OFF'), findsNWidgets(8));
+      expect(find.bySemanticsLabel('Monitor OFF'), findsNWidgets(4));
       expect(find.bySemanticsLabel('Monitor ON'), findsNothing);
       expect(find.text('MCU'), findsNothing);
-      expect(find.text('PAN'), findsNWidgets(8));
 
-      final vPot1 = find.byType(EndlessEncoderWidget).hitTestable().first;
-      await tester.tap(vPot1);
+      final mon1 = find.bySemanticsLabel('Monitor OFF').first;
+      packets.clear();
+      await tester.tap(mon1);
       await tester.pump();
       expect(packets, [0x2090207F, 0x20802000]);
       expect(find.bySemanticsLabel('Monitor ON'), findsOneWidget);
-      expect(find.bySemanticsLabel('Monitor OFF'), findsNWidgets(7));
+      expect(find.bySemanticsLabel('Monitor OFF'), findsNWidgets(3));
 
       native.success(
         Int64List.fromList([-2, 42, 1, 0x40B03000, 0xACB2CB2C, 1]),
@@ -210,10 +201,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('-20.0'), findsOneWidget);
 
-      await tester.tap(vPot1);
+      await tester.tap(find.bySemanticsLabel('Monitor ON').first);
       await tester.pump();
       expect(find.bySemanticsLabel('Monitor ON'), findsNothing);
-      expect(find.bySemanticsLabel('Monitor OFF'), findsNWidgets(8));
+      expect(find.bySemanticsLabel('Monitor OFF'), findsNWidgets(4));
     },
   );
 
@@ -269,21 +260,19 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('—'), findsNWidgets(9));
+      expect(find.text('—'), findsNWidgets(5));
       native.success(Int64List.fromList([-2, 42, 1, 0x20E00000, 0, 1]));
       await tester.pumpAndSettle();
       expect(find.text('-∞'), findsOneWidget);
-      expect(find.text('—'), findsNWidgets(8));
+      expect(find.text('—'), findsNWidgets(4));
 
-      // Deliver -20.0 dB feedback, freeze mid-animation by pausing, then resume.
+      // Deliver -20.0 dB feedback, pause, then resume.
       native.success(Int64List.fromList([-2, 42, 1, 0x20E02035, 0, 1]));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 5));
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await tester.pumpAndSettle();
-      expect(find.text('-20.0'), findsNothing);
 
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
@@ -305,22 +294,11 @@ void main() {
 
       navigator.pop();
       await tester.pumpAndSettle();
-      final firstFader = find.byType(HybridTouchFader).first;
-      expect(
-        find.descendant(of: firstFader, matching: find.text('0.00')),
-        findsOneWidget,
-      );
-      final track = tester.widget<FractionallySizedBox>(
-        find.descendant(
-          of: firstFader,
-          matching: find.byType(FractionallySizedBox),
-        ),
-      );
-      expect(track.heightFactor, 12864 / 16383);
+      expect(find.text('0.00'), findsOneWidget);
 
       midi.stopMcuSession();
       await tester.pumpAndSettle();
-      expect(find.text('—'), findsNWidgets(9));
+      expect(find.text('—'), findsNWidgets(5));
     },
   );
 
@@ -672,17 +650,17 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('000.00.00.000'), findsOneWidget);
+    expect(find.text('00.00.00.000'), findsOneWidget);
 
     native.success(
       Int64List.fromList([-2, 42, 2, 0x20BF4071, 0, 1, 0x20BF4132, 0, 2]),
     );
     await tester.pumpAndSettle();
-    expect(find.text('000.00.00.021'), findsOneWidget);
+    expect(find.text('00.00.00.021'), findsOneWidget);
 
     midi.stopMcuSession(releaseGestures: false);
     await tester.pumpAndSettle();
-    expect(find.text('000.00.00.021'), findsNothing);
+    expect(find.text('00.00.00.021'), findsNothing);
   });
 
   testWidgets(
@@ -760,6 +738,74 @@ void main() {
       expect(find.bySemanticsLabel('Meter overload'), findsNothing);
       // Released fader 0 touch (0x20806800) before Bank Right (0x20902F7F, 0x20802F00)
       expect(sentPackets, [0x20806800, 0x20902F7F, 0x20802F00]);
+    },
+  );
+
+  testWidgets(
+    'MCU bank bar toggles sub-bank CH 1–4 / CH 5–8 and sends bank/channel shifts',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(384, 832);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({});
+      const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final packets = <int>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'getMcuRouteGeneration') return 42;
+        if (call.method == 'sendMcuBatch') {
+          final data = call.arguments['events'] as Int64List;
+          packets.addAll([for (var i = 0; i < data.length; i += 2) data[i]]);
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final midi = MidiService(useBackgroundWorker: false);
+      addTearDown(midi.dispose);
+      final container = ProviderContainer.test(
+        overrides: [midiServiceProvider.overrideWithValue(midi)],
+      );
+      container
+          .read(layoutStateProvider.notifier)
+          .addPageFromTemplate(
+            FactoryPageTemplates.byId(PageTemplateId.mcuMixer8Track),
+          );
+      expect(await midi.startMcuSession(), isTrue);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            home: Scaffold(body: PerformanceZone(isMobile: true)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('CH 1–4'), findsOneWidget);
+      expect(find.text('CH 1'), findsOneWidget);
+      expect(find.text('CH 5'), findsNothing);
+
+      await tester.tap(find.text('CH 1–4'));
+      await tester.pumpAndSettle();
+      expect(find.text('CH 5–8'), findsOneWidget);
+      expect(find.text('CH 5'), findsOneWidget);
+      expect(find.text('CH 1'), findsNothing);
+
+      expect(find.text('–1'), findsNothing);
+      expect(find.text('+1'), findsNothing);
+      packets.clear();
+
+      await tester.tap(find.text('+8'));
+      await tester.tap(find.text('–8'));
+      await tester.pump();
+      expect(packets, [
+        0x20902F7F, 0x20802F00, // bankRight
+        0x20902E7F, 0x20802E00, // bankLeft
+      ]);
     },
   );
 }

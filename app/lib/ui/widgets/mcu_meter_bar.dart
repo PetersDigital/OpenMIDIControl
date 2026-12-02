@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Peters Digital
 // SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-Commercial
 
+import 'dart:math' as math;
+
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -12,9 +14,14 @@ import '../midi_settings_state.dart' show mcuMeterProvider;
 
 /// Leaf-scoped 12-segment vertical MCU meter with latched overload indicator.
 class McuMeterBar extends ConsumerStatefulWidget {
-  const McuMeterBar({super.key, required this.strip});
+  const McuMeterBar({
+    super.key,
+    required this.strip,
+    this.embeddedMode = false,
+  });
 
   final int strip;
+  final bool embeddedMode;
 
   @override
   ConsumerState<McuMeterBar> createState() => _McuMeterBarState();
@@ -23,12 +30,30 @@ class McuMeterBar extends ConsumerStatefulWidget {
 class _McuMeterBarState extends ConsumerState<McuMeterBar>
     with SingleTickerProviderStateMixin {
   Ticker? _ticker;
-  final ValueNotifier<int> _levelNotifier = ValueNotifier<int>(0);
+  Duration? _lastTickElapsed;
+  final ValueNotifier<double> _levelNotifier = ValueNotifier<double>(0.0);
+  bool _overload = false;
 
   @override
   void initState() {
     super.initState();
     _ticker = createTicker(_onTick);
+    final initial = ref.read(midiServiceProvider).mcuMeterState(widget.strip);
+    _overload = initial?.overload ?? false;
+    if (initial != null && initial.level > 0) {
+      _levelNotifier.value = initial.level.toDouble();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant McuMeterBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.strip != widget.strip) {
+      final meter = ref.read(midiServiceProvider).mcuMeterState(widget.strip);
+      _overload = meter?.overload ?? false;
+      _levelNotifier.value = (meter?.level ?? 0).toDouble();
+      _lastTickElapsed = null;
+    }
   }
 
   @override
@@ -38,50 +63,77 @@ class _McuMeterBarState extends ConsumerState<McuMeterBar>
     super.dispose();
   }
 
-  void _onTick(Duration _) {
-    final meter = ref.read(mcuMeterProvider(widget.strip)).value;
-    final nowMs = ref.read(midiServiceProvider).currentStopwatchMs;
-    final level = meter?.decayedLevel(nowMs) ?? 0;
-    if (level <= 0) {
+  void _onTick(Duration elapsed) {
+    final dtSec =
+        ((elapsed - (_lastTickElapsed ?? elapsed)).inMicroseconds / 1000000.0)
+            .clamp(0.0, 0.05);
+    _lastTickElapsed = elapsed;
+
+    final service = ref.read(midiServiceProvider);
+    final meter = service.mcuMeterState(widget.strip);
+    final nowMs = service.currentStopwatchMs;
+    final target =
+        meter?.decayedLevelDouble(nowMs, decayMsPerSegment: 220) ?? 0.0;
+    final current = _levelNotifier.value;
+
+    final tau = target > current ? 0.025 : 0.220;
+    final alpha = 1.0 - math.exp(-dtSec / tau);
+    final next = current + (target - current) * alpha;
+
+    if (next <= 0.015 && target <= 0.015) {
+      _levelNotifier.value = 0.0;
+      _lastTickElapsed = null;
       _ticker?.stop();
-    }
-    if (_levelNotifier.value != level) {
-      _levelNotifier.value = level;
+    } else if (_levelNotifier.value != next) {
+      _levelNotifier.value = next;
     }
   }
 
   void _syncTicker(McuMeterState? meter, AppLifecycleState lifecycle) {
     final active =
-        meter != null &&
-        meter.level > 0 &&
-        lifecycle == AppLifecycleState.resumed;
+        lifecycle == AppLifecycleState.resumed &&
+        ((meter != null && meter.level > 0) || _levelNotifier.value > 0.015);
     if (active) {
       if (!(_ticker?.isActive ?? false)) {
+        _lastTickElapsed = null;
         _ticker?.start();
       }
     } else if (_ticker?.isActive ?? false) {
+      _lastTickElapsed = null;
       _ticker?.stop();
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final meter = ref.watch(mcuMeterProvider(widget.strip)).value;
     final lifecycle = ref.watch(appLifecycleStateProvider);
-    _syncTicker(meter, lifecycle);
-    final nowMs = ref.read(midiServiceProvider).currentStopwatchMs;
-    final level = meter?.decayedLevel(nowMs) ?? 0;
-    _levelNotifier.value = level;
-    final overload = meter?.overload ?? false;
+
+    ref.listen<AsyncValue<McuMeterState?>>(mcuMeterProvider(widget.strip), (
+      _,
+      next,
+    ) {
+      final meter = next.value;
+      final nextOverload = meter?.overload ?? false;
+      if (nextOverload != _overload && mounted) {
+        setState(() => _overload = nextOverload);
+      }
+      _syncTicker(meter, ref.read(appLifecycleStateProvider));
+    });
+
+    _syncTicker(
+      ref.read(midiServiceProvider).mcuMeterState(widget.strip),
+      lifecycle,
+    );
 
     return Semantics(
       container: true,
-      label: overload ? 'Meter overload' : null,
+      label: _overload ? 'Meter overload' : null,
       child: RepaintBoundary(
         child: CustomPaint(
           painter: _McuMeterPainter(
             levelNotifier: _levelNotifier,
-            overload: overload,
+            overload: _overload,
+            embeddedMode: widget.embeddedMode,
           ),
         ),
       ),
@@ -90,25 +142,30 @@ class _McuMeterBarState extends ConsumerState<McuMeterBar>
 }
 
 class _McuMeterPainter extends CustomPainter {
-  _McuMeterPainter({required this.levelNotifier, required this.overload})
-    : super(repaint: levelNotifier);
+  _McuMeterPainter({
+    required this.levelNotifier,
+    required this.overload,
+    required this.embeddedMode,
+  }) : super(repaint: levelNotifier);
 
-  final ValueNotifier<int> levelNotifier;
+  final ValueNotifier<double> levelNotifier;
   final bool overload;
+  final bool embeddedMode;
 
   @override
   void paint(Canvas canvas, Size size) {
     const capHeight = 3.0;
-    const capGap = 2.0;
-    const barTop = capHeight + capGap;
+    final barTop = embeddedMode ? 0.0 : capHeight + 2.0;
     final barHeight = size.height - barTop;
     if (barHeight <= 0) return;
 
     final trackRect = Rect.fromLTWH(0, barTop, size.width, barHeight);
-    canvas.drawRect(trackRect, Paint()..color = const Color(0xFF1A1D24));
+    if (!embeddedMode) {
+      canvas.drawRect(trackRect, Paint()..color = const Color(0xFF1A1D24));
+    }
 
     final level = levelNotifier.value;
-    if (level > 0) {
+    if (level > 0.01) {
       final fillHeight = barHeight * (level / McuMeterState.maxLevel);
       final fillRect = Rect.fromLTWH(
         0,
@@ -117,29 +174,43 @@ class _McuMeterPainter extends CustomPainter {
         fillHeight,
       );
       final gradientPaint = Paint()
-        ..shader = const LinearGradient(
+        ..shader = LinearGradient(
           begin: Alignment.bottomCenter,
           end: Alignment.topCenter,
-          colors: [
-            Color(0xFF34C759),
-            Color(0xFF34C759),
-            Color(0xFFFFB300),
-            Color(0xFFFF3B30),
-          ],
-          stops: [0.0, 0.65, 0.85, 1.0],
+          colors: embeddedMode
+              ? const [
+                  Color(0x4D34C759),
+                  Color(0x4D34C759),
+                  Color(0x4DFFB74D),
+                  Color(0x4DFF5252),
+                ]
+              : const [
+                  Color(0xFF34C759),
+                  Color(0xFF34C759),
+                  Color(0xFFFFB300),
+                  Color(0xFFFF3B30),
+                ],
+          stops: const [0.0, 0.65, 0.85, 1.0],
         ).createShader(trackRect);
       canvas.drawRect(fillRect, gradientPaint);
     }
 
-    canvas.drawRect(
-      Rect.fromLTWH(0, 0, size.width, capHeight),
-      Paint()
-        ..color = overload ? const Color(0xFFFF3B30) : const Color(0xFF1A1D24),
-    );
+    if (!embeddedMode || overload) {
+      canvas.drawRect(
+        Rect.fromLTWH(0, 0, size.width, capHeight),
+        Paint()
+          ..color = overload
+              ? (embeddedMode
+                    ? const Color(0xFFFF5252)
+                    : const Color(0xFFFF3B30))
+              : const Color(0xFF1A1D24),
+      );
+    }
   }
 
   @override
   bool shouldRepaint(_McuMeterPainter oldDelegate) =>
       oldDelegate.levelNotifier != levelNotifier ||
-      oldDelegate.overload != overload;
+      oldDelegate.overload != overload ||
+      oldDelegate.embeddedMode != embeddedMode;
 }

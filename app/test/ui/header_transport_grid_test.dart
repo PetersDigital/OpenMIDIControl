@@ -147,7 +147,10 @@ void main() {
             .isSelected,
         Tristate.isTrue,
       );
-      expect(packets, isEmpty);
+      expect(packets, [
+        [0x20902A7F, 0x20802A00],
+      ]);
+      packets.clear();
 
       for (final role in HeaderTransportRole.values) {
         await tester.tap(find.bySemanticsLabel(role.label));

@@ -71,6 +71,7 @@ final class McuMeterFeedback extends McuFeedback {
 abstract final class McuCodec {
   static const trackCount = 8;
   static const faderMax = 0x3FFF;
+  static const panAssignNote = 0x2A;
   static const _touchBase = 0x68;
   static const _vPotTurnBase = 0x10;
   static const _vPotPushBase = 0x20;
@@ -240,6 +241,14 @@ abstract final class McuCodec {
     McuChannelButton.mute => 0x10,
     McuChannelButton.select => 0x18,
   };
+
+  static List<MidiEvent> panAssignTap({
+    required int timestamp,
+    int group = 0,
+  }) => [
+    _voice(0x90, panAssignNote, 127, timestamp, group, isFinal: true),
+    _voice(0x80, panAssignNote, 0, timestamp, group, isFinal: true),
+  ];
 
   static MidiEvent _voice(
     int status,

@@ -21,7 +21,10 @@ class McuTimecodeDisplay extends ConsumerWidget {
     }
     final hasTc = state?.hasTimecode ?? false;
     final hasAsg = state?.hasAssignment ?? false;
-    final tcText = hasTc ? state!.timecode : '000.00.00.000';
+    final rawTc = hasTc ? state!.timecode : '00.00.00.000';
+    final tcText = (hasTc && rawTc.length > 12 && rawTc.startsWith('0'))
+        ? rawTc.substring(1)
+        : rawTc;
 
     return Semantics(
       container: true,
@@ -57,7 +60,7 @@ class McuTimecodeDisplay extends ConsumerWidget {
                   softWrap: false,
                   style: TextStyle(
                     fontFamily: 'Space Grotesk',
-                    fontSize: 20,
+                    fontSize: 18,
                     fontWeight: FontWeight.w700,
                     fontFeatures: const [FontFeature.tabularFigures()],
                     color: hasTc ? const Color(0xFF4DD0E1) : Colors.white38,

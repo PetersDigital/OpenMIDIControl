@@ -54,6 +54,9 @@ abstract final class ControlValueFormatter {
     if (payload case McuActionPayload(target: McuTarget.vPot)) {
       final pos = vPotRing?.position;
       if (pos != null && pos >= 1 && pos <= 11) {
+        if (vPotRing?.mode != 1) {
+          return '${((pos / 11.0) * 100).round()}%';
+        }
         if (pos == 1) return 'L';
         if (pos == 11) return 'R';
         if (pos == 6) return 'C';
@@ -63,6 +66,28 @@ abstract final class ControlValueFormatter {
     }
     if (payload is RelativeCcPayload) return '$currentValue';
     return formatContinuous(payload, currentValue / 127.0);
+  }
+
+  static const List<String> _mcuMeterDbLadder = [
+    '',
+    '-60',
+    '-48',
+    '-36',
+    '-24',
+    '-18',
+    '-12',
+    '-9',
+    '-6',
+    '-4',
+    '-2',
+    '-1',
+    '0.0',
+  ];
+
+  /// Maps a 0..12 MCU meter segment level to an approximate dBFS readout.
+  static String formatMcuMeterDb(int level, {bool overload = false}) {
+    if (overload) return 'CLIP';
+    return _mcuMeterDbLadder[level.clamp(0, _mcuMeterDbLadder.length - 1)];
   }
 
   static double _interpolateDb(double normalized) {
