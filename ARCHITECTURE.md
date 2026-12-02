@@ -250,6 +250,11 @@ The fader behavior logic (Jump/Hybrid/Catch-up) is centralized. It intercepts bo
 - MIDI-CI Discovery is gated by build identity and runs on the selected bidirectional route. UMP Stream discovery reports peer protocol and function blocks. Android owns local framing. A compatible virtual peer can be asked to disable JR timestamps.
 - Reconnect clears cached MCU feedback. Host traffic confirms readiness, and individual mixer values remain unknown until fresh feedback arrives. See the [qualification findings](docs/V0.5.1_QUALIFICATION_FINDINGS.md).
 
+### 6.7 MCU displays, metering and bank feedback (v0.5.2)
+
+- `McuSurfaceController` decodes Mackie LCD SysEx (`0x12`, 112 cells), Channel Pressure metering (`0xD0`), V-Pot LED rings (`CC 0x30..0x37`), and 10-digit timecode + 2-char assignment (`CC 0x40..0x4B`).
+- `McuMixerSurface` renders 4-track + Master (compact) / 8-track + Master (wide) strips with `ValueNotifier`-isolated meters/faders, cached `McuMeterBar` shaders, leaf `RepaintBoundary` layers, `±4`/`±8` clamped-bank navigation with frozen settle display, and a mutually exclusive `idle`/`manualBankPending`/`autoFollowCooldown` state machine with `FOLLOW`/`LOCKED` and `hasHeldMcuFader` touch veto. See the [v0.5.2 qualification findings](docs/V0.5.2_QUALIFICATION_FINDINGS.md).
+
 ## 7. Connection Lifecycle
 
 1. Initialize ports and start listeners.

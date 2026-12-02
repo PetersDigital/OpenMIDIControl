@@ -298,20 +298,20 @@ Gate 0 passed on Cubase 15.0.40.324 and 16.0.5.174 per bench verification (`v0.5
 
 ---
 
-## ⏳ Current Focus: v0.5.2 – MCU displays, metering and bank feedback
+## ✅ v0.5.2 – MCU displays, metering and bank feedback
 
 **Deliverable:** responsive host-driven feedback for the eight-strip surface across selection, automation and channel/bank changes. [Decoder contracts and Cubase fixtures](docs/V0.5.x-V0.6.x_IMPLEMENTATION.md#v052-studio-feedback)
 
 1. **✅ LCD.** Decode Mackie command 12 into 112 raw cells (56 × 2). Handle offsets, row crossings, special glyphs and partial writes. Publish dirty strip/row slices with fallback layout labels while waiting for the DAW. Keep mixer UI state protocol-agnostic so both MCU and future `OMC-HP` host adapters drive the same widgets.
-2. **Metering.** Add channel pressure to the selected MCU ingress, decode strip and level, keep overload latched until explicitly cleared. Bound paint cadence to visible frames and stop decay scheduling when idle or backgrounded.
-3. **Rings and transport display.** Decode CC 30–37 hex into ring mode, segment position and independent indicator. Decode CC 40–49 and 4A/4B into ten reversed time digits and two assignment cells with a glyph table and dot flags. Test mode-specific zero/extremes and single-digit writes. [Controller implementation observations](https://github.com/NicoG60/TouchMCU/blob/main/doc/mackie_control_protocol.md)
-4. **Bank reconciliation.** Send bank/channel navigation on MCU notes 2E/2F and 30/31. Track pending navigation separately from incoming host state. Clear obsolete peaks, preserve partial updates, and publish an absolute offset only with corroborating host evidence.
+2. **✅ Metering.** Add channel pressure to the selected MCU ingress, decode strip and level, keep overload latched until explicitly cleared. Bound paint cadence to visible frames and stop decay scheduling when idle or backgrounded.
+3. **✅ Rings and transport display.** Decode CC 30–37 hex into ring mode, segment position and independent indicator. Decode CC 40–49 and 4A/4B into ten reversed time digits and two assignment cells with a glyph table and dot flags. Test mode-specific zero/extremes and single-digit writes. [Controller implementation observations](https://github.com/NicoG60/TouchMCU/blob/main/doc/mackie_control_protocol.md)
+4. **✅ Bank reconciliation.** Send bank/channel navigation on MCU notes 2E/2F and 30/31. Track pending navigation separately from incoming host state. Clear obsolete peaks, preserve partial updates, and publish an absolute offset only with corroborating host evidence.
 
 **Exit evidence.** Capture renames, pan/assignment changes, overload, playback display and rapid bank navigation in a 17-track project on Cubase 15 and 16. Compare 60/120 Hz profile runs, process CPU increase, GC-related missed frames, idle scheduling and touch-release delivery. Record injected-only feedback separately from DAW-emitted feedback. See [v0.5.2 qualification findings](docs/V0.5.2_QUALIFICATION_FINDINGS.md) for verified Cubase 16 / Galaxy S24 Ultra results, thermal/CPU/GPU audit fixes, and items deferred to `v0.7.0` (`OMC-HP` + Cubase MIDI Remote).
 
 ---
 
-## ⏳ v0.6.0 – Wireless MIDI Transports (Network MIDI 2.0 & Optional BLE MIDI)
+## ⏳ Current Focus: v0.6.0 – Wireless MIDI Transports (Network MIDI 2.0 & Optional BLE MIDI)
 
 **Deliverable:** end-to-end 32-bit UMP over Network MIDI 2.0 (UDP + DNS-SD) running concurrently alongside wired USB Generic MIDI, plus optional BLE MIDI for hardware synths and mobile peers. See [v0.7.x–v0.8.x implementation plan](docs/V0.7.x-V0.8.x_IMPLEMENTATION.md).
 

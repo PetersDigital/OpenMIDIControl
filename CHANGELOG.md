@@ -6,7 +6,30 @@ The format is based on **Keep a Changelog**, and this project adheres to **Seman
 
 ## [Unreleased]
 
-[Full Changelog](https://github.com/PetersDigital/OpenMIDIControl/compare/v0.5.1...HEAD)
+[Full Changelog](https://github.com/PetersDigital/OpenMIDIControl/compare/v0.5.2...HEAD)
+
+## [0.5.2] - 2026-12-03
+
+[Full Changelog](https://github.com/PetersDigital/OpenMIDIControl/compare/v0.5.1...v0.5.2)
+
+### Added
+
+- MCU LCD scribble-strip decoding (`0x12`, 112 cells / `56 x 2`) with live track names and synchronous fallback labels.
+- MCU channel metering (`0xD0` Channel Pressure) with 12-segment `McuMeterBar`, latched overload indicators, and decay smoothing.
+- MCU V-Pot LED ring modes (`CC 0x30..0x37`) and `McuTimecodeDisplay` (10-digit timecode + 2-char assignment) in the top header.
+- `McuSurfaceController`, redesigned 4-track + Master (portrait) / 8-track + Master (wide) `McuMixerSurface`, `–8 / –4 / +4 / +8` bank/page navigation with clamped-bank overlap detection, frozen settle display, and end-boundary hold.
+- In-bank Auto-Follow (`1–4 ↔ 5–8`) with `FOLLOW`/`LOCKED` toggle, `MidiService.hasHeldMcuFader` active-touch veto, and 300 ms post-bank cooldown.
+- Qualification findings and deferred roadmap notes in `docs/V0.5.2_QUALIFICATION_FINDINGS.md`.
+
+### Fixed
+
+- Calibrated Cubase fader dB curve and self-healed non-primary Pan `Page:02/02` (Front-Rear) back to `Page:01/02` without blind `0x2A` taps.
+- Enforced mid-drag fader touch release (`Note Off 0x68..0x6F`) across bank jumps and tab switches.
+- Moved default Utility encoders from `CC 20–23` (MCU V-Pots 5–8) to `CC 24–27` to prevent unintended track panning in Cubase.
+
+### Performance
+
+- Replaced per-strip meter/fader `setState` with `ValueNotifier` updates, cached `Paint` and `LinearGradient` shaders in `McuMeterBar`, paused hidden-tab meter tickers/timers, and added leaf `RepaintBoundary` isolation (`McuTimecodeDisplay`, `_McuDbReadout`, `McuLineFader`).
 
 ### Removed
 
