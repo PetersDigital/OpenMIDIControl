@@ -50,7 +50,7 @@ The format is based on **Keep a Changelog**, and this project adheres to **Seman
 ### Fixed
 
 - Recognize the HUI heartbeat when Windows converts it to MIDI 1.0 Note Off with velocity 64.
-- Show when the MCU port is open and waiting for host feedback after reconnect. Live updates resume automatically as Cubase sends them, while a full fader dump in Cubase 16 requires Studio Setup Reset (controller-triggered full Cubase sync is planned for the `v0.6.0` MIDI Remote adapter).
+- Show when the MCU port is open and waiting for host feedback after reconnect. Live updates resume automatically as Cubase sends them, while a full fader dump in Cubase 16 requires Studio Setup Reset (controller-triggered full Cubase sync is planned for the `v0.7.0` MIDI Remote adapter).
 
 ## [0.5.0] - 2026-11-28
 
