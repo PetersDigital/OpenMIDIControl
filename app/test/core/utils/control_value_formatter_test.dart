@@ -13,8 +13,28 @@ void main() {
       expect(ControlValueFormatter.formatContinuous(mcuFader, 0.0), '-∞');
       expect(ControlValueFormatter.formatContinuous(mcuFader, 0.0005), '-∞');
       expect(
+        ControlValueFormatter.formatContinuous(mcuFader, 2806 / 16383),
+        '-40.0',
+      );
+      expect(
+        ControlValueFormatter.formatContinuous(mcuFader, 4789 / 16383),
+        '-30.0',
+      );
+      expect(
         ControlValueFormatter.formatContinuous(mcuFader, 6816 / 16383),
         '-20.0',
+      );
+      expect(
+        ControlValueFormatter.formatContinuous(mcuFader, 7693 / 16383),
+        '-15.0',
+      );
+      expect(
+        ControlValueFormatter.formatContinuous(mcuFader, 8842 / 16383),
+        '-10.0',
+      );
+      expect(
+        ControlValueFormatter.formatContinuous(mcuFader, 10847 / 16383),
+        '-5.00',
       );
       expect(
         ControlValueFormatter.formatContinuous(mcuFader, 12864 / 16383),

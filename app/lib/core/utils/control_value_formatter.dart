@@ -10,8 +10,12 @@ abstract final class ControlValueFormatter {
   static const List<(double, double)> _mcuDbAnchors = [
     (0.0005, -90.0),
     (0.05, -60.0),
-    (0.15, -40.0),
-    (0.41604, -20.0),
+    (2806 / 16383, -40.0),
+    (4789 / 16383, -30.0),
+    (6816 / 16383, -20.0),
+    (7693 / 16383, -15.0),
+    (8842 / 16383, -10.0),
+    (10847 / 16383, -5.0),
     (12864 / 16383, 0.0), // Cubase MCU feedback at unity gain.
     (1.0, 6.02),
   ];
