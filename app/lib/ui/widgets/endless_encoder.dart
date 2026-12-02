@@ -296,6 +296,9 @@ class _EndlessEncoderWidgetState extends ConsumerState<EndlessEncoderWidget>
                           vPotPosition: vPot != null
                               ? vPotRing?.position
                               : null,
+                          vPotRingMask: vPot != null
+                              ? vPotRing?.ringState.segmentMask
+                              : null,
                         ),
                       ),
                     ),
@@ -371,6 +374,7 @@ class _LedRingPainter extends CustomPainter {
   final Color? accentColor;
   final bool isVPot;
   final int? vPotPosition;
+  final int? vPotRingMask;
 
   _LedRingPainter({
     required this.value,
@@ -378,6 +382,7 @@ class _LedRingPainter extends CustomPainter {
     this.accentColor,
     this.isVPot = false,
     this.vPotPosition,
+    this.vPotRingMask,
   });
 
   @override
@@ -402,28 +407,55 @@ class _LedRingPainter extends CustomPainter {
         _inactivePaint,
       );
 
-      final pos = vPotPosition;
-      if (pos != null && pos >= 1 && pos <= 11) {
-        final panColor = accentColor ?? const Color(0xFF64B5F6);
-        if (pos == 6) {
-          _dotPaint.color = panColor;
-          canvas.drawCircle(
-            Offset(center.dx, center.dy - panRadius),
-            panStroke * 0.7,
-            _dotPaint,
-          );
-        } else {
-          final sweep = ((pos - 6) / 5.0) * (135 * math.pi / 180);
-          _activePaint
-            ..color = panColor
-            ..strokeWidth = panStroke;
+      final mask = vPotRingMask;
+      final panColor = accentColor ?? const Color(0xFF64B5F6);
+      if (mask == (1 << 5)) {
+        _dotPaint.color = panColor;
+        canvas.drawCircle(
+          Offset(center.dx, center.dy - panRadius),
+          panStroke * 0.7,
+          _dotPaint,
+        );
+      } else if (mask != null && mask != 0) {
+        const segmentSweep = maxSweepAngle / 11;
+        const gapSweep = 0.04;
+        _activePaint
+          ..color = panColor
+          ..strokeWidth = panStroke;
+        for (var i = 0; i < 11; i++) {
+          if ((mask & (1 << i)) == 0) continue;
+          final segStart = startAngle + i * segmentSweep + gapSweep / 2;
           canvas.drawArc(
             Rect.fromCircle(center: center, radius: panRadius),
-            -math.pi / 2,
-            sweep,
+            segStart,
+            segmentSweep - gapSweep,
             false,
             _activePaint,
           );
+        }
+      } else {
+        final pos = vPotPosition;
+        if (pos != null && pos >= 1 && pos <= 11) {
+          if (pos == 6) {
+            _dotPaint.color = panColor;
+            canvas.drawCircle(
+              Offset(center.dx, center.dy - panRadius),
+              panStroke * 0.7,
+              _dotPaint,
+            );
+          } else {
+            final sweep = ((pos - 6) / 5.0) * (135 * math.pi / 180);
+            _activePaint
+              ..color = panColor
+              ..strokeWidth = panStroke;
+            canvas.drawArc(
+              Rect.fromCircle(center: center, radius: panRadius),
+              -math.pi / 2,
+              sweep,
+              false,
+              _activePaint,
+            );
+          }
         }
       }
       return;

@@ -9,6 +9,7 @@ import '../core/lifecycle/app_lifecycle_manager.dart';
 import '../core/protocol/mcu/mcu_codec.dart';
 import '../core/protocol/mcu/mcu_lcd_state.dart';
 import '../core/protocol/mcu/mcu_meter_state.dart';
+import '../core/protocol/mcu/mcu_timecode_state.dart';
 import 'midi_service.dart';
 
 enum MidiProtocolMode { generic, mcu, auto }
@@ -187,6 +188,20 @@ final mcuMeterProvider = StreamProvider.autoDispose.family<McuMeterState?, int>(
     );
   },
 );
+
+final mcuTimecodeProvider = StreamProvider.autoDispose<McuTimecodeState?>((
+  ref,
+) {
+  final service = ref.watch(midiServiceProvider);
+  return _mcuValueStream(
+    service,
+    initial: () => service.mcuTimecode,
+    readFeedback: (event) => switch (event) {
+      McuTimecodeFeedback(:final state) => state,
+      _ => null,
+    },
+  );
+});
 
 Stream<T?> _mcuValueStream<T>(
   MidiService service, {

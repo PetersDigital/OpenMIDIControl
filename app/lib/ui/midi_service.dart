@@ -22,6 +22,7 @@ import '../core/protocol/surface_detector.dart';
 import '../core/protocol/mcu/mcu_codec.dart';
 import '../core/protocol/mcu/mcu_lcd_state.dart';
 import '../core/protocol/mcu/mcu_meter_state.dart';
+import '../core/protocol/mcu/mcu_timecode_state.dart';
 import '../core/protocol/mcu/mcu_protocol_node.dart';
 import '../core/router/midi_router.dart';
 import '../core/router/nodes/native_transport_sink_node.dart';
@@ -286,6 +287,7 @@ class MidiService {
   final _mcuVPotRings = <int, McuVPotRingFeedback>{};
   final _mcuLcd = McuLcdBuffer();
   final _mcuMeters = McuMeterBuffer();
+  final _mcuTimecode = McuTimecodeBuffer();
   final _heldMcuGestures = <McuActionPayload, _HeldMcuGesture>{};
   McuProtocolNode? _mcuProtocol;
   int _mcuSessionRequest = 0;
@@ -328,6 +330,7 @@ class MidiService {
   McuVPotRingFeedback? mcuVPotRing(int strip) => _mcuVPotRings[strip];
   McuLcdStrip? mcuLcdStrip(int strip) => _mcuLcd.strip(strip);
   McuMeterState? mcuMeterState(int strip) => _mcuMeters.strip(strip);
+  McuTimecodeState? get mcuTimecode => _mcuTimecode.snapshot();
   int get currentStopwatchMs => _stopwatch.elapsedMilliseconds;
 
   late final StreamController<Map<String, dynamic>> _uiStateController;
@@ -620,6 +623,12 @@ class MidiService {
             _mcuLamps[note] = state;
           case McuTimeDigitFeedback(:final digit, :final value):
             _mcuTimeDigits[digit] = value;
+            if (_mcuTimecode.apply(digit, value)) {
+              final snapshot = _mcuTimecode.snapshot();
+              if (snapshot != null) {
+                _mcuFeedback.add(McuTimecodeFeedback(snapshot));
+              }
+            }
           case McuVPotRingFeedback(:final strip):
             _mcuVPotRings[strip] = feedback;
           case McuMeterFeedback(:final strip, :final code):
@@ -633,6 +642,7 @@ class MidiService {
             }
             return;
           case McuLcdFeedback():
+          case McuTimecodeFeedback():
             break;
         }
         _mcuFeedback.add(feedback);
@@ -914,6 +924,7 @@ class MidiService {
     _mcuVPotRings.clear();
     _mcuLcd.clear();
     _mcuMeters.clear();
+    _mcuTimecode.clear();
     if (hadRoute) _mcuRouteChanges.add(false);
   }
 

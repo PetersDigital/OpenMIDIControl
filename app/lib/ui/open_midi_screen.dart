@@ -32,6 +32,7 @@ import 'settings_screen.dart';
 import 'midi_settings_screen.dart';
 import 'providers/config_ui_provider.dart';
 import 'widgets/config_gesture_wrapper.dart';
+import 'widgets/mcu_timecode_display.dart';
 import 'design_system.dart';
 import 'layout_state.dart';
 import 'editor_state.dart';
@@ -342,7 +343,7 @@ class _MobilePortraitLayout extends ConsumerWidget {
         Container(
           height: 64,
           color: Theme.of(context).colorScheme.surfaceContainerLowest,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
@@ -356,7 +357,14 @@ class _MobilePortraitLayout extends ConsumerWidget {
                 ),
               ),
 
-              const Spacer(),
+              const Expanded(
+                child: Center(
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 8),
+                    child: McuTimecodeDisplay(),
+                  ),
+                ),
+              ),
 
               // RIGHT ZONE: Transport + Settings
               Row(

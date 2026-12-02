@@ -11,6 +11,7 @@ import 'package:app/ui/layout_state.dart';
 import 'package:app/ui/midi_service.dart';
 import 'package:app/ui/open_midi_screen.dart';
 import 'package:app/ui/widgets/endless_encoder.dart';
+import 'package:app/ui/widgets/mcu_timecode_display.dart';
 import 'package:app/ui/widgets/midi_buttons.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -625,5 +626,60 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(find.bySemanticsLabel('Meter overload'), findsNothing);
+  });
+
+  testWidgets('McuTimecodeDisplay renders Ch 16 timecode and hides on stop', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
+    const eventsChannel = EventChannel(
+      'com.petersdigital.openmidicontrol/midi_events',
+    );
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    late MockStreamHandlerEventSink native;
+    messenger.setMockStreamHandler(
+      eventsChannel,
+      MockStreamHandler.inline(
+        onListen: (_, sink) {
+          native = sink;
+        },
+      ),
+    );
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getMcuRouteGeneration') return 42;
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockStreamHandler(eventsChannel, null);
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+
+    final midi = MidiService(useBackgroundWorker: false);
+    addTearDown(midi.dispose);
+    final container = ProviderContainer.test(
+      overrides: [midiServiceProvider.overrideWithValue(midi)],
+    );
+    await midi.setMcuMode(true);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: Scaffold(body: McuTimecodeDisplay())),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('000.00.00.000'), findsOneWidget);
+
+    native.success(
+      Int64List.fromList([-2, 42, 2, 0x20BF4071, 0, 1, 0x20BF4132, 0, 2]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('000.00.00.021'), findsOneWidget);
+
+    midi.stopMcuSession(releaseGestures: false);
+    await tester.pumpAndSettle();
+    expect(find.text('000.00.00.021'), findsNothing);
   });
 }

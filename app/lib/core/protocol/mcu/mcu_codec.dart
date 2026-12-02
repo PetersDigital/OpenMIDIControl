@@ -5,6 +5,8 @@ import '../../models/action_payload.dart';
 import '../../models/midi_event.dart';
 import 'mcu_lcd_state.dart';
 import 'mcu_meter_state.dart';
+import 'mcu_timecode_state.dart';
+import 'mcu_vpot_ring_state.dart';
 
 enum McuLampState { off, flashing, on }
 
@@ -42,6 +44,13 @@ final class McuVPotRingFeedback extends McuFeedback {
   bool get indicatorLit => (rawValue & 0x40) != 0;
   int get mode => (rawValue >>> 4) & 0x03;
   int get position => rawValue & 0x0F;
+  McuVPotRingState get ringState => McuVPotRingState.fromRaw(strip, rawValue);
+}
+
+final class McuTimecodeFeedback extends McuFeedback {
+  const McuTimecodeFeedback(this.state);
+
+  final McuTimecodeState state;
 }
 
 final class McuLcdFeedback extends McuFeedback {
@@ -67,7 +76,7 @@ abstract final class McuCodec {
   static const _vPotPushBase = 0x20;
   static const _vPotRingBase = 0x30;
   static const _timeDigitBase = 0x40;
-  static const _timeDigitCount = 6;
+  static const _timeDigitCount = 12;
 
   // Cubase sends this family notification at the start of a surface refresh.
   static bool isStartupNotification(List<int> payload) =>
@@ -189,7 +198,7 @@ abstract final class McuCodec {
     }
     final digit = event.data1 - _timeDigitBase;
     if (status == 0xB0 &&
-        event.channel == 15 &&
+        (event.channel == 0 || event.channel == 15) &&
         digit >= 0 &&
         digit < _timeDigitCount) {
       return McuTimeDigitFeedback(
