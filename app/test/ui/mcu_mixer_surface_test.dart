@@ -843,7 +843,7 @@ void main() {
           ...'Track9 '.codeUnits,
         ]),
       });
-      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 350));
       await tester.pumpAndSettle();
       expect(find.text('Track9'), findsOneWidget);
       packets.clear();
@@ -961,6 +961,374 @@ void main() {
       });
       await tester.pump();
       expect(packets, [0x2090467F, 0x2090307F, 0x20803000, 0x20804600]);
+    },
+  );
+
+  testWidgets(
+    'MCU -4 page stays on 1-4 when backward bank overlaps clamped tracks',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(384, 832);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({});
+      const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
+      const eventsChannel = EventChannel(
+        'com.petersdigital.openmidicontrol/midi_events',
+      );
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      late MockStreamHandlerEventSink native;
+      messenger.setMockStreamHandler(
+        eventsChannel,
+        MockStreamHandler.inline(
+          onListen: (_, sink) {
+            native = sink;
+          },
+        ),
+      );
+      addTearDown(() => messenger.setMockStreamHandler(eventsChannel, null));
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'getMcuRouteGeneration') return 42;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final midi = MidiService(useBackgroundWorker: false);
+      addTearDown(midi.dispose);
+      final container = ProviderContainer.test(
+        overrides: [midiServiceProvider.overrideWithValue(midi)],
+      );
+      container
+          .read(layoutStateProvider.notifier)
+          .addPageFromTemplate(
+            FactoryPageTemplates.byId(PageTemplateId.mcuMixer8Track),
+          );
+      expect(await midi.startMcuSession(), isTrue);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            home: Scaffold(body: PerformanceZone(isMobile: true)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Clamped 11-track bank: slots 0..3 = AUD 04..07, slots 4..7 = AUD 08..INS 01.
+      native.success({
+        'type': 'sysex7',
+        'generation': 42,
+        'sequence': 1,
+        'group': 0,
+        'timestampNs': 1,
+        'payload': Uint8List.fromList([
+          0,
+          0,
+          0x66,
+          0x14,
+          0x12,
+          0,
+          ...'AUD 04 AUD 05 AUD 06 AUD 07 AUD 08 AUD 09 AUD 10 INS 01 '
+              .codeUnits,
+        ]),
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('AUD 04'), findsOneWidget);
+
+      // Tap -4 on subBank 0 -> sends bankLeft; host replies with AUD 01..08.
+      await tester.tap(find.text('–4'));
+      await tester.pump();
+      native.success({
+        'type': 'sysex7',
+        'generation': 42,
+        'sequence': 2,
+        'group': 0,
+        'timestampNs': 2,
+        'payload': Uint8List.fromList([
+          0,
+          0,
+          0x66,
+          0x14,
+          0x12,
+          0,
+          ...'AUD 01 AUD 02 AUD 03 AUD 04 AUD 05 AUD 06 AUD 07 AUD 08 '
+              .codeUnits,
+        ]),
+      });
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pumpAndSettle();
+
+      // Overlap (AUD 05..07) keeps subBank at 0 (AUD 01..04), not 1 (AUD 05..08).
+      expect(find.text('AUD 01'), findsOneWidget);
+      expect(find.text('AUD 05'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'MCU active-touch veto defers auto-follow until release and resumes',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(384, 832);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({});
+      const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
+      const eventsChannel = EventChannel(
+        'com.petersdigital.openmidicontrol/midi_events',
+      );
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      late MockStreamHandlerEventSink native;
+      messenger.setMockStreamHandler(
+        eventsChannel,
+        MockStreamHandler.inline(
+          onListen: (_, sink) {
+            native = sink;
+          },
+        ),
+      );
+      addTearDown(() => messenger.setMockStreamHandler(eventsChannel, null));
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'getMcuRouteGeneration') return 42;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final midi = MidiService(useBackgroundWorker: false);
+      addTearDown(midi.dispose);
+      final container = ProviderContainer.test(
+        overrides: [midiServiceProvider.overrideWithValue(midi)],
+      );
+      container
+          .read(layoutStateProvider.notifier)
+          .addPageFromTemplate(
+            FactoryPageTemplates.byId(PageTemplateId.mcuMixer8Track),
+          );
+      expect(await midi.startMcuSession(), isTrue);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            home: Scaffold(body: PerformanceZone(isMobile: true)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Move to subBank 1 (CH 5..8) and let the 300ms post-bank cooldown expire.
+      await tester.tap(find.text('+4'));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      expect(find.text('CH 5'), findsOneWidget);
+
+      // Hold a fader on subBank 1.
+      final faderCenter = tester.getCenter(find.byType(McuLineFader).first);
+      final gesture = await tester.startGesture(faderCenter);
+      await tester.pump();
+      expect(midi.hasHeldMcuGesture, isTrue);
+
+      // Select LED on strip 1 (0x19 -> CH 1..4) is vetoed while held.
+      native.success(Int64List.fromList([-2, 42, 1, 0x2090197F, 0, 1]));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(find.text('CH 5'), findsOneWidget);
+
+      // Releasing the fader clears the gesture and immediately syncs to CH 1..4.
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(midi.hasHeldMcuGesture, isFalse);
+      expect(find.text('CH 2'), findsOneWidget);
+
+      // Regular auto-follow continues to work afterward.
+      native.success(Int64List.fromList([-2, 42, 1, 0x20901900, 0, 2]));
+      native.success(Int64List.fromList([-2, 42, 1, 0x20901C7F, 0, 3]));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(find.text('CH 5'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'MCU +8 freezes display during settle, avoids wrong-half flash, and holds end boundary',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(384, 832);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({});
+      const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
+      const eventsChannel = EventChannel(
+        'com.petersdigital.openmidicontrol/midi_events',
+      );
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      late MockStreamHandlerEventSink native;
+      messenger.setMockStreamHandler(
+        eventsChannel,
+        MockStreamHandler.inline(
+          onListen: (_, sink) {
+            native = sink;
+          },
+        ),
+      );
+      addTearDown(() => messenger.setMockStreamHandler(eventsChannel, null));
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'getMcuRouteGeneration') return 42;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final midi = MidiService(useBackgroundWorker: false);
+      addTearDown(midi.dispose);
+      final container = ProviderContainer.test(
+        overrides: [midiServiceProvider.overrideWithValue(midi)],
+      );
+      container
+          .read(layoutStateProvider.notifier)
+          .addPageFromTemplate(
+            FactoryPageTemplates.byId(PageTemplateId.mcuMixer8Track),
+          );
+      expect(await midi.startMcuSession(), isTrue);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            home: Scaffold(body: PerformanceZone(isMobile: true)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Offset 8: slots 0..3 = AUD 09..INS 02, slots 4..7 = INS 03..SAMP 02.
+      native.success({
+        'type': 'sysex7',
+        'generation': 42,
+        'sequence': 1,
+        'group': 0,
+        'timestampNs': 1,
+        'payload': Uint8List.fromList([
+          0,
+          0,
+          0x66,
+          0x14,
+          0x12,
+          0,
+          ...'AUD 09 AUD 10 INS 01 INS 02 INS 03 INS 04 SAMP01 SAMP02 '
+              .codeUnits,
+        ]),
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('AUD 09'), findsOneWidget);
+
+      // Tap +8 -> Cubase replies with clamped Offset 12 (INS 03..SAMP 02 | DRM 01..MIDI 02).
+      await tester.tap(find.text('+8'));
+      await tester.pump();
+      native.success({
+        'type': 'sysex7',
+        'generation': 42,
+        'sequence': 2,
+        'group': 0,
+        'timestampNs': 2,
+        'payload': Uint8List.fromList([
+          0,
+          0,
+          0x66,
+          0x14,
+          0x12,
+          0,
+          ...'INS 03 INS 04 SAMP01 SAMP02 DRM 01 DRM 02 MIDI01 MIDI02 '
+              .codeUnits,
+        ]),
+      });
+      await tester.pump(const Duration(milliseconds: 10));
+      // Frozen during 45ms settle: still shows AUD 09, no INS 03 flash.
+      expect(find.text('AUD 09'), findsOneWidget);
+      expect(find.text('INS 03'), findsNothing);
+
+      // After settle, lands directly on DRM 01..MIDI 02 (subBank 1).
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pumpAndSettle();
+      expect(find.text('DRM 01'), findsOneWidget);
+
+      // Tap +8 again at the end with NO LCD response -> stays on DRM 01.
+      await tester.tap(find.text('+8'));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(find.text('DRM 01'), findsOneWidget);
+      expect(find.text('INS 03'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'MCU post-bank cooldown suppresses bank-refresh Select LEDs for 300ms',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(384, 832);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({});
+      const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
+      const eventsChannel = EventChannel(
+        'com.petersdigital.openmidicontrol/midi_events',
+      );
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      late MockStreamHandlerEventSink native;
+      messenger.setMockStreamHandler(
+        eventsChannel,
+        MockStreamHandler.inline(
+          onListen: (_, sink) {
+            native = sink;
+          },
+        ),
+      );
+      addTearDown(() => messenger.setMockStreamHandler(eventsChannel, null));
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'getMcuRouteGeneration') return 42;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final midi = MidiService(useBackgroundWorker: false);
+      addTearDown(midi.dispose);
+      final container = ProviderContainer.test(
+        overrides: [midiServiceProvider.overrideWithValue(midi)],
+      );
+      container
+          .read(layoutStateProvider.notifier)
+          .addPageFromTemplate(
+            FactoryPageTemplates.byId(PageTemplateId.mcuMixer8Track),
+          );
+      expect(await midi.startMcuSession(), isTrue);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            home: Scaffold(body: PerformanceZone(isMobile: true)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Tap +4 to move to CH 5..8; Select LED 0x18 inside 300ms cooldown is ignored.
+      await tester.tap(find.text('+4'));
+      await tester.pump();
+      native.success(Int64List.fromList([-2, 42, 1, 0x2090187F, 0, 1]));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(find.text('CH 5'), findsOneWidget);
+
+      // After 350ms cooldown expires, a fresh Select LED 0x18 auto-follows to CH 1..4.
+      await tester.pump(const Duration(milliseconds: 200));
+      native.success(Int64List.fromList([-2, 42, 1, 0x2090187F, 0, 2]));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(find.text('CH 1'), findsOneWidget);
     },
   );
 }

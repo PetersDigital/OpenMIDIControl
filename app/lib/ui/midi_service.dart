@@ -295,6 +295,9 @@ class MidiService {
 
   Stream<McuFeedback> get mcuFeedback => _mcuFeedback.stream;
   bool get hasMcuRoute => _mcuProtocol != null;
+  bool get hasHeldMcuGesture => _heldMcuGestures.isNotEmpty;
+  bool get hasHeldMcuFader =>
+      _heldMcuGestures.keys.any((p) => p.target == McuTarget.fader);
   McuSessionStatus get mcuSessionStatus => _mcuStatus;
   Stream<McuSessionStatus> get mcuSessionStatusChanges =>
       Stream.multi((listener) {

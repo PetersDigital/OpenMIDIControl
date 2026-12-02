@@ -76,18 +76,29 @@ class McuMixerSurface extends ConsumerStatefulWidget {
   ConsumerState<McuMixerSurface> createState() => _McuMixerSurfaceState();
 }
 
+enum _McuNavState { idle, manualBankPending, autoFollowCooldown }
+
+enum _PendingBankMode {
+  none,
+  pageForward,
+  pageBackward,
+  bankForward,
+  bankBackward,
+}
+
 class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
   int _subBank = 0;
   bool _followLocked = false;
-  int _activeFaderTouches = 0;
   int _touchResetEpoch = 0;
-  int _pendingBankStep = 0;
+  _McuNavState _navState = _McuNavState.idle;
+  _PendingBankMode _pendingBankMode = _PendingBankMode.none;
   List<String> _pendingBeforeLabels = const [];
   StreamSubscription<McuFeedback>? _feedbackSub;
   Timer? _followDebounceTimer;
   Timer? _pendingStepTimer;
   Timer? _lcdSettleTimer;
-  Set<String> _pendingForwardOverlap = const {};
+  Timer? _cooldownTimer;
+  Set<String> _pendingOverlapLabels = const {};
 
   @override
   void initState() {
@@ -104,51 +115,122 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
     _followDebounceTimer?.cancel();
     _pendingStepTimer?.cancel();
     _lcdSettleTimer?.cancel();
+    _cooldownTimer?.cancel();
     super.dispose();
+  }
+
+  void _enterAutoFollowCooldown() {
+    _followDebounceTimer?.cancel();
+    _cooldownTimer?.cancel();
+    _navState = _McuNavState.autoFollowCooldown;
+    _cooldownTimer = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
+      if (_navState == _McuNavState.autoFollowCooldown) {
+        _navState = _McuNavState.idle;
+      }
+    });
+  }
+
+  bool _hasAnyLcdChanged(MidiService midi) {
+    for (var s = 0; s < 8 && s < _pendingBeforeLabels.length; s++) {
+      final nowLabel = midi.mcuLcdStrip(s)?.stripLabel ?? '';
+      if (nowLabel != _pendingBeforeLabels[s]) return true;
+    }
+    return false;
+  }
+
+  void _beginPendingBankMove(MidiService midi, _PendingBankMode mode) {
+    _followDebounceTimer?.cancel();
+    _pendingStepTimer?.cancel();
+    _lcdSettleTimer?.cancel();
+    _cooldownTimer?.cancel();
+    _pendingBeforeLabels = [
+      for (var s = 0; s < 8; s++) midi.mcuLcdStrip(s)?.stripLabel ?? '',
+    ];
+    final overlap = <String>{};
+    switch (mode) {
+      case _PendingBankMode.pageForward:
+      case _PendingBankMode.bankForward:
+        for (var s = 4; s < 8; s++) {
+          final label = _pendingBeforeLabels[s];
+          if (label.isNotEmpty) overlap.add(label);
+        }
+      case _PendingBankMode.pageBackward:
+        for (var s = 0; s < 4; s++) {
+          final label = _pendingBeforeLabels[s];
+          if (label.isNotEmpty) overlap.add(label);
+        }
+      case _PendingBankMode.bankBackward:
+      case _PendingBankMode.none:
+        break;
+    }
+    _pendingOverlapLabels = overlap;
+    _pendingBankMode = mode;
+    _navState = _McuNavState.manualBankPending;
+    setState(() => _touchResetEpoch++);
+    _pendingStepTimer = Timer(
+      const Duration(milliseconds: 150),
+      _commitPendingBank,
+    );
+  }
+
+  void _commitPendingBank() {
+    if (!mounted || _navState != _McuNavState.manualBankPending) return;
+    _pendingStepTimer?.cancel();
+    _lcdSettleTimer?.cancel();
+    final midi = ref.read(midiServiceProvider);
+    final mode = _pendingBankMode;
+    _pendingBankMode = _PendingBankMode.none;
+
+    final changed = _hasAnyLcdChanged(midi);
+    var targetSubBank = _subBank;
+    if (changed) {
+      switch (mode) {
+        case _PendingBankMode.pageForward:
+        case _PendingBankMode.bankForward:
+          var clamped = false;
+          for (var s = 0; s < 4; s++) {
+            final label = midi.mcuLcdStrip(s)?.stripLabel ?? '';
+            if (label.isNotEmpty && _pendingOverlapLabels.contains(label)) {
+              clamped = true;
+              break;
+            }
+          }
+          targetSubBank = clamped ? 1 : 0;
+        case _PendingBankMode.pageBackward:
+          var clamped = false;
+          for (var s = 4; s < 8; s++) {
+            final label = midi.mcuLcdStrip(s)?.stripLabel ?? '';
+            if (label.isNotEmpty && _pendingOverlapLabels.contains(label)) {
+              clamped = true;
+              break;
+            }
+          }
+          targetSubBank = clamped ? 0 : 1;
+        case _PendingBankMode.bankBackward:
+          targetSubBank = 0;
+        case _PendingBankMode.none:
+          break;
+      }
+    }
+    _pendingOverlapLabels = const {};
+    _enterAutoFollowCooldown();
+    setState(() {
+      _subBank = targetSubBank;
+    });
   }
 
   void _handleMcuFeedback(McuFeedback event) {
     if (!mounted || !widget.isActive) return;
 
     if (event is McuLcdFeedback) {
-      if (_pendingBankStep != 0) {
+      if (_navState == _McuNavState.manualBankPending &&
+          _hasAnyLcdChanged(ref.read(midiServiceProvider))) {
         _lcdSettleTimer?.cancel();
-        _lcdSettleTimer = Timer(const Duration(milliseconds: 30), () {
-          if (!mounted || _pendingBankStep == 0) return;
-          final midi = ref.read(midiServiceProvider);
-          final step = _pendingBankStep;
-          _pendingBankStep = 0;
-          _pendingStepTimer?.cancel();
-
-          var changed = false;
-          for (var s = 0; s < 8 && s < _pendingBeforeLabels.length; s++) {
-            final nowLabel = midi.mcuLcdStrip(s)?.stripLabel ?? '';
-            if (nowLabel != _pendingBeforeLabels[s]) {
-              changed = true;
-              break;
-            }
-          }
-          if (!changed) {
-            _pendingForwardOverlap = const {};
-            return;
-          }
-
-          if (step == -1) {
-            if (_subBank != 1) setState(() => _subBank = 1);
-          } else if (step == 1) {
-            var clamped = false;
-            for (var s = 0; s < 4; s++) {
-              final label = midi.mcuLcdStrip(s)?.stripLabel ?? '';
-              if (label.isNotEmpty && _pendingForwardOverlap.contains(label)) {
-                clamped = true;
-                break;
-              }
-            }
-            _pendingForwardOverlap = const {};
-            final target = clamped ? 1 : 0;
-            if (_subBank != target) setState(() => _subBank = target);
-          }
-        });
+        _lcdSettleTimer = Timer(
+          const Duration(milliseconds: 45),
+          _commitPendingBank,
+        );
       }
       return;
     }
@@ -157,15 +239,20 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
       :final note,
       state: McuLampState.on,
     ) when note >= 0x18 && note <= 0x1F) {
-      if (_followLocked || _activeFaderTouches > 0) return;
+      if (_navState != _McuNavState.idle ||
+          _followLocked ||
+          ref.read(midiServiceProvider).hasHeldMcuFader) {
+        return;
+      }
       final targetSubBank = (note - 0x18) < 4 ? 0 : 1;
       if (targetSubBank == _subBank) return;
       _followDebounceTimer?.cancel();
       _followDebounceTimer = Timer(const Duration(milliseconds: 150), () {
         if (!mounted ||
             !widget.isActive ||
+            _navState != _McuNavState.idle ||
             _followLocked ||
-            _activeFaderTouches > 0) {
+            ref.read(midiServiceProvider).hasHeldMcuFader) {
           return;
         }
         if (_subBank != targetSubBank) {
@@ -176,18 +263,32 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
   }
 
   void _syncToSelectedStrip() {
-    if (_followLocked ||
-        _activeFaderTouches > 0 ||
+    if (_navState != _McuNavState.idle ||
+        _followLocked ||
         !mounted ||
         !widget.isActive) {
       return;
     }
     final midi = ref.read(midiServiceProvider);
+    if (midi.hasHeldMcuFader) return;
     for (var s = 0; s < 8; s++) {
       if (midi.mcuLampState(0x18 + s) == McuLampState.on) {
         final targetSubBank = s < 4 ? 0 : 1;
         if (targetSubBank != _subBank) {
-          setState(() => _subBank = targetSubBank);
+          if (SchedulerBinding.instance.schedulerPhase ==
+              SchedulerPhase.persistentCallbacks) {
+            SchedulerBinding.instance.addPostFrameCallback((_) {
+              if (mounted &&
+                  _navState == _McuNavState.idle &&
+                  _subBank != targetSubBank &&
+                  !_followLocked &&
+                  !ref.read(midiServiceProvider).hasHeldMcuFader) {
+                setState(() => _subBank = targetSubBank);
+              }
+            });
+          } else {
+            setState(() => _subBank = targetSubBank);
+          }
         }
         return;
       }
@@ -195,11 +296,7 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
   }
 
   void _onFaderTouchChanged(bool touched) {
-    _activeFaderTouches = (_activeFaderTouches + (touched ? 1 : -1)).clamp(
-      0,
-      16,
-    );
-    if (!touched && _activeFaderTouches == 0) {
+    if (!touched && !ref.read(midiServiceProvider).hasHeldMcuFader) {
       _syncToSelectedStrip();
     }
   }
@@ -207,61 +304,50 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
   void _toggleFollowLock() {
     setState(() => _followLocked = !_followLocked);
     if (!_followLocked) {
+      _followDebounceTimer?.cancel();
+      _cooldownTimer?.cancel();
+      if (_navState == _McuNavState.autoFollowCooldown) {
+        _navState = _McuNavState.idle;
+      }
       _syncToSelectedStrip();
     }
   }
 
   void _stepPageForward(MidiService midi) {
-    setState(() => _touchResetEpoch++);
     if (_subBank == 0) {
-      setState(() => _subBank = 1);
+      _pendingStepTimer?.cancel();
+      _lcdSettleTimer?.cancel();
+      _enterAutoFollowCooldown();
+      setState(() {
+        _touchResetEpoch++;
+        _subBank = 1;
+      });
       return;
     }
-    _pendingBeforeLabels = [
-      for (var s = 0; s < 8; s++) midi.mcuLcdStrip(s)?.stripLabel ?? '',
-    ];
-    final overlap = <String>{};
-    for (var s = 4; s < 8; s++) {
-      final label = _pendingBeforeLabels[s];
-      if (label.isNotEmpty) overlap.add(label);
-    }
-    _pendingForwardOverlap = overlap;
-    _pendingBankStep = 1;
-    _pendingStepTimer?.cancel();
-    _pendingStepTimer = Timer(const Duration(milliseconds: 350), () {
-      _pendingBankStep = 0;
-      _pendingForwardOverlap = const {};
-    });
+    _beginPendingBankMove(midi, _PendingBankMode.pageForward);
     midi.navigateMcuBank(TransportAction.bankRight);
   }
 
   void _stepPageBackward(MidiService midi) {
-    setState(() => _touchResetEpoch++);
-    _pendingForwardOverlap = const {};
     if (_subBank == 1) {
-      setState(() => _subBank = 0);
+      _pendingStepTimer?.cancel();
+      _lcdSettleTimer?.cancel();
+      _enterAutoFollowCooldown();
+      setState(() {
+        _touchResetEpoch++;
+        _subBank = 0;
+      });
       return;
     }
-    _pendingBeforeLabels = [
-      for (var s = 0; s < 8; s++) midi.mcuLcdStrip(s)?.stripLabel ?? '',
-    ];
-    _pendingBankStep = -1;
-    _pendingStepTimer?.cancel();
-    _pendingStepTimer = Timer(const Duration(milliseconds: 350), () {
-      _pendingBankStep = 0;
-    });
+    _beginPendingBankMove(midi, _PendingBankMode.pageBackward);
     midi.navigateMcuBank(TransportAction.bankLeft);
   }
 
-  void _onBankJumpStart() {
-    _pendingBankStep = 0;
-    _pendingForwardOverlap = const {};
-    _pendingStepTimer?.cancel();
-    _lcdSettleTimer?.cancel();
-    setState(() {
-      _touchResetEpoch++;
-      if (_subBank != 0) _subBank = 0;
-    });
+  void _onBankJumpStart(TransportAction action) {
+    final mode = action == TransportAction.bankRight
+        ? _PendingBankMode.bankForward
+        : _PendingBankMode.bankBackward;
+    _beginPendingBankMove(ref.read(midiServiceProvider), mode);
   }
 
   @override
@@ -299,6 +385,8 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
                           key: ValueKey('mcu_strip_$strip'),
                           strip: strip,
                           isActive: widget.isActive,
+                          freezeDisplay:
+                              _navState == _McuNavState.manualBankPending,
                           touchResetEpoch: _touchResetEpoch,
                           onTouchChanged: _onFaderTouchChanged,
                         ),
@@ -339,7 +427,7 @@ class _McuBankBar extends StatelessWidget {
   final VoidCallback onToggleFollowLock;
   final VoidCallback onPageForward;
   final VoidCallback onPageBackward;
-  final VoidCallback onBankJumpStart;
+  final ValueChanged<TransportAction> onBankJumpStart;
 
   @override
   Widget build(BuildContext context) {
@@ -360,7 +448,7 @@ class _McuBankBar extends StatelessWidget {
               secondary: 'BANK',
               action: TransportAction.bankLeft,
               enabled: enabled,
-              onPressStart: onBankJumpStart,
+              onPressStart: () => onBankJumpStart(TransportAction.bankLeft),
             ),
           ),
           if (isCompact)
@@ -387,7 +475,7 @@ class _McuBankBar extends StatelessWidget {
               secondary: 'BANK',
               action: TransportAction.bankRight,
               enabled: enabled,
-              onPressStart: onBankJumpStart,
+              onPressStart: () => onBankJumpStart(TransportAction.bankRight),
             ),
           ),
           if (isCompact)
@@ -596,12 +684,14 @@ class _McuTrackStrip extends ConsumerStatefulWidget {
     super.key,
     required this.strip,
     required this.isActive,
+    this.freezeDisplay = false,
     required this.touchResetEpoch,
     required this.onTouchChanged,
   });
 
   final int strip;
   final bool isActive;
+  final bool freezeDisplay;
   final int touchResetEpoch;
   final ValueChanged<bool> onTouchChanged;
 
@@ -615,6 +705,11 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
   final ValueNotifier<int> _liveMeterLevel = ValueNotifier<int>(0);
   final ValueNotifier<bool> _peakAlert = ValueNotifier<bool>(false);
   bool _monitorActive = false;
+  String? _cachedTrackName;
+  bool _cachedSelLit = false;
+  bool _cachedRecLit = false;
+  bool _cachedMuteLit = false;
+  bool _cachedSoloLit = false;
   Timer? _peakTimer;
   Timer? _meterIdleTimer;
 
@@ -659,13 +754,27 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
         ),
       ),
     );
-    final soloLit = ref.watch(
+    final soloLitLive = ref.watch(
       mcuLampLitProvider(
         McuCodec.switchNote(
           McuActionPayload.channelButton(strip, McuChannelButton.solo),
         ),
       ),
     );
+    if (!widget.freezeDisplay) {
+      _cachedTrackName = trackName;
+      _cachedSelLit = selLit;
+      _cachedRecLit = recLit;
+      _cachedMuteLit = muteLit;
+      _cachedSoloLit = soloLitLive;
+    }
+    final displayTrackName = widget.freezeDisplay
+        ? (_cachedTrackName ?? trackName)
+        : trackName;
+    final displaySelLit = widget.freezeDisplay ? _cachedSelLit : selLit;
+    final displayRecLit = widget.freezeDisplay ? _cachedRecLit : recLit;
+    final displayMuteLit = widget.freezeDisplay ? _cachedMuteLit : muteLit;
+    final displaySoloLit = widget.freezeDisplay ? _cachedSoloLit : soloLitLive;
     final mcuRouteActive = ref.watch(mcuRouteActiveProvider).value ?? false;
     ref.listen(mcuRouteActiveProvider, (_, next) {
       if (next.value == false) {
@@ -720,17 +829,21 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
             child: Container(
               height: 44,
               padding: const EdgeInsets.symmetric(horizontal: 4),
-              color: selLit ? _McuColors.selectedHeaderBg : _McuColors.headerBg,
+              color: displaySelLit
+                  ? _McuColors.selectedHeaderBg
+                  : _McuColors.headerBg,
               alignment: Alignment.center,
               child: Text(
-                trackName,
+                displayTrackName,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w400,
-                  color: selLit ? _McuColors.controlBlue : _McuColors.neutralFg,
+                  color: displaySelLit
+                      ? _McuColors.controlBlue
+                      : _McuColors.neutralFg,
                   height: 1.1,
                 ),
               ),
@@ -770,16 +883,18 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
                   isActive: widget.isActive,
                   child: _StripSquareTile(
                     height: 36,
-                    bgColor: recLit
+                    bgColor: displayRecLit
                         ? _McuColors.recordTileBg
                         : _McuColors.tileOffBg,
-                    barColor: recLit ? Colors.white : _McuColors.recordRed,
+                    barColor: displayRecLit
+                        ? Colors.white
+                        : _McuColors.recordRed,
                     child: Container(
                       width: 11,
                       height: 11,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: recLit
+                        color: displayRecLit
                             ? _McuColors.recordRed
                             : _McuColors.secondaryFg,
                       ),
@@ -833,16 +948,18 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
                   isActive: widget.isActive,
                   child: _StripSquareTile(
                     height: 36,
-                    bgColor: muteLit
+                    bgColor: displayMuteLit
                         ? _McuColors.muteTileBg
                         : _McuColors.tileOffBg,
-                    barColor: muteLit ? Colors.white : _McuColors.muteYellow,
+                    barColor: displayMuteLit
+                        ? Colors.white
+                        : _McuColors.muteYellow,
                     child: Text(
                       'M',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
-                        color: muteLit
+                        color: displayMuteLit
                             ? _McuColors.muteYellow
                             : _McuColors.secondaryFg,
                         height: 1.0,
@@ -860,16 +977,18 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
                   isActive: widget.isActive,
                   child: _StripSquareTile(
                     height: 36,
-                    bgColor: soloLit
+                    bgColor: displaySoloLit
                         ? _McuColors.soloTileBg
                         : _McuColors.tileOffBg,
-                    barColor: soloLit ? Colors.white : _McuColors.soloCoral,
+                    barColor: displaySoloLit
+                        ? Colors.white
+                        : _McuColors.soloCoral,
                     child: Text(
                       'S',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
-                        color: soloLit
+                        color: displaySoloLit
                             ? _McuColors.soloCoral
                             : _McuColors.secondaryFg,
                         height: 1.0,
@@ -908,6 +1027,7 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
                     child: McuLineFader(
                       strip: strip,
                       isActive: widget.isActive,
+                      freezeDisplay: widget.freezeDisplay,
                       touchResetEpoch: widget.touchResetEpoch,
                       rawValueNotifier: _liveFaderRaw,
                       isTouchedNotifier: _faderTouched,
@@ -1275,6 +1395,7 @@ class McuLineFader extends ConsumerStatefulWidget {
     super.key,
     required this.strip,
     required this.isActive,
+    this.freezeDisplay = false,
     this.touchResetEpoch = 0,
     required this.rawValueNotifier,
     this.isTouchedNotifier,
@@ -1283,6 +1404,7 @@ class McuLineFader extends ConsumerStatefulWidget {
 
   final int strip;
   final bool isActive;
+  final bool freezeDisplay;
   final int touchResetEpoch;
   final ValueNotifier<int?> rawValueNotifier;
   final ValueNotifier<bool>? isTouchedNotifier;
@@ -1322,8 +1444,11 @@ class _McuLineFaderState extends ConsumerState<McuLineFader>
         oldWidget.touchResetEpoch != widget.touchResetEpoch) {
       _endTouch(sendFinal: false);
     }
-    if (oldWidget.strip != widget.strip) {
-      _endTouch(sendFinal: false);
+    if (oldWidget.strip != widget.strip ||
+        (oldWidget.freezeDisplay && !widget.freezeDisplay)) {
+      if (oldWidget.strip != widget.strip) {
+        _endTouch(sendFinal: false);
+      }
       final current = ref.read(midiServiceProvider).mcuFaderValue(widget.strip);
       _normalizedNotifier.value = current == null
           ? null
@@ -1357,9 +1482,6 @@ class _McuLineFaderState extends ConsumerState<McuLineFader>
   void _endTouch({required bool sendFinal}) {
     final wasTouched = _activePointerId != null;
     _activePointerId = null;
-    if (wasTouched) {
-      widget.onTouchChanged?.call(false);
-    }
     final touchedNotifier = widget.isTouchedNotifier;
     if (touchedNotifier != null && touchedNotifier.value) {
       if (SchedulerBinding.instance.schedulerPhase ==
@@ -1371,8 +1493,14 @@ class _McuLineFaderState extends ConsumerState<McuLineFader>
         touchedNotifier.value = false;
       }
     }
-    if (!_midiAction.holdsMcuFader) return;
-    _midiAction.end(mcuPosition: sendFinal ? _normalizedNotifier.value : null);
+    if (_midiAction.holdsMcuFader) {
+      _midiAction.end(
+        mcuPosition: sendFinal ? _normalizedNotifier.value : null,
+      );
+    }
+    if (wasTouched) {
+      widget.onTouchChanged?.call(false);
+    }
   }
 
   double _normalizeY(double localY, double height) {
@@ -1400,7 +1528,7 @@ class _McuLineFaderState extends ConsumerState<McuLineFader>
   @override
   Widget build(BuildContext context) {
     ref.listen<AsyncValue<int?>>(mcuFaderProvider(widget.strip), (_, next) {
-      if (_activePointerId != null) return;
+      if (_activePointerId != null || widget.freezeDisplay) return;
       if (next is AsyncData<int?>) {
         final raw = next.value;
         _normalizedNotifier.value = raw == null
