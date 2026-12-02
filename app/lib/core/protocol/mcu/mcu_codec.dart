@@ -3,6 +3,10 @@
 
 import '../../models/action_payload.dart';
 import '../../models/midi_event.dart';
+import 'mcu_lcd_state.dart';
+import 'mcu_meter_state.dart';
+import 'mcu_timecode_state.dart';
+import 'mcu_vpot_ring_state.dart';
 
 enum McuLampState { off, flashing, on }
 
@@ -40,17 +44,42 @@ final class McuVPotRingFeedback extends McuFeedback {
   bool get indicatorLit => (rawValue & 0x40) != 0;
   int get mode => (rawValue >>> 4) & 0x03;
   int get position => rawValue & 0x0F;
+  McuVPotRingState get ringState => McuVPotRingState.fromRaw(strip, rawValue);
+}
+
+final class McuTimecodeFeedback extends McuFeedback {
+  const McuTimecodeFeedback(this.state);
+
+  final McuTimecodeState state;
+}
+
+final class McuLcdFeedback extends McuFeedback {
+  const McuLcdFeedback(this.strip, this.lcd);
+
+  final int strip;
+  final McuLcdStrip lcd;
+}
+
+final class McuMeterFeedback extends McuFeedback {
+  const McuMeterFeedback(this.strip, this.code, {this.state});
+
+  final int strip;
+  final int code;
+  final McuMeterState? state;
 }
 
 abstract final class McuCodec {
   static const trackCount = 8;
   static const faderMax = 0x3FFF;
+  static const panAssignNote = 0x2A;
+  static const pageLeftNote = 0x30;
+  static const shiftNote = 0x46;
   static const _touchBase = 0x68;
   static const _vPotTurnBase = 0x10;
   static const _vPotPushBase = 0x20;
   static const _vPotRingBase = 0x30;
   static const _timeDigitBase = 0x40;
-  static const _timeDigitCount = 6;
+  static const _timeDigitCount = 12;
 
   // Cubase sends this family notification at the start of a surface refresh.
   static bool isStartupNotification(List<int> payload) =>
@@ -78,7 +107,7 @@ abstract final class McuCodec {
     TransportAction.channelLeft: 0x30,
     TransportAction.channelRight: 0x31,
   };
-  static final _lampNotes = _transportNotes.values.toSet();
+  static final _lampNotes = {..._transportNotes.values, panAssignNote};
 
   static const headerActions = [
     TransportAction.rewind,
@@ -172,7 +201,7 @@ abstract final class McuCodec {
     }
     final digit = event.data1 - _timeDigitBase;
     if (status == 0xB0 &&
-        event.channel == 15 &&
+        (event.channel == 0 || event.channel == 15) &&
         digit >= 0 &&
         digit < _timeDigitCount) {
       return McuTimeDigitFeedback(
@@ -189,6 +218,13 @@ abstract final class McuCodec {
         ringStrip,
         midi2 ? event.umpWord1! >>> 25 : event.data2,
       );
+    }
+    if (status == 0xD0 && event.channel == 0) {
+      final raw = midi2 ? event.umpWord1! >>> 25 : event.data1;
+      final strip = raw >>> 4;
+      if (strip < trackCount) {
+        return McuMeterFeedback(strip, raw & 0x0F);
+      }
     }
     return null;
   }
@@ -207,6 +243,24 @@ abstract final class McuCodec {
     McuChannelButton.mute => 0x10,
     McuChannelButton.select => 0x18,
   };
+
+  static List<MidiEvent> panAssignTap({
+    required int timestamp,
+    int group = 0,
+  }) => [
+    _voice(0x90, panAssignNote, 127, timestamp, group, isFinal: true),
+    _voice(0x80, panAssignNote, 0, timestamp, group, isFinal: true),
+  ];
+
+  static List<MidiEvent> firstParameterPageChord({
+    required int timestamp,
+    int group = 0,
+  }) => [
+    _voice(0x90, shiftNote, 127, timestamp, group, isFinal: true),
+    _voice(0x90, pageLeftNote, 127, timestamp, group, isFinal: true),
+    _voice(0x80, pageLeftNote, 0, timestamp, group, isFinal: true),
+    _voice(0x80, shiftNote, 0, timestamp, group, isFinal: true),
+  ];
 
   static MidiEvent _voice(
     int status,

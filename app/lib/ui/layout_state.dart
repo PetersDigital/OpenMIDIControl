@@ -368,7 +368,7 @@ class LayoutStateNotifier extends Notifier<LayoutState> {
         LayoutControl(
           id: 'encoder_0',
           type: ControlType.encoder,
-          defaultCc: 20,
+          defaultCc: 24,
           channel: 0,
           customName: 'ENC 1',
           x: 0,
@@ -379,7 +379,7 @@ class LayoutStateNotifier extends Notifier<LayoutState> {
         LayoutControl(
           id: 'encoder_1',
           type: ControlType.encoder,
-          defaultCc: 21,
+          defaultCc: 25,
           channel: 0,
           customName: 'ENC 2',
           x: 4,
@@ -390,7 +390,7 @@ class LayoutStateNotifier extends Notifier<LayoutState> {
         LayoutControl(
           id: 'encoder_2',
           type: ControlType.encoder,
-          defaultCc: 22,
+          defaultCc: 26,
           channel: 0,
           customName: 'ENC 3',
           x: 0,
@@ -401,7 +401,7 @@ class LayoutStateNotifier extends Notifier<LayoutState> {
         LayoutControl(
           id: 'encoder_3',
           type: ControlType.encoder,
-          defaultCc: 23,
+          defaultCc: 27,
           channel: 0,
           customName: 'ENC 4',
           x: 4,

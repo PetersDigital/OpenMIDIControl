@@ -10,8 +10,12 @@ abstract final class ControlValueFormatter {
   static const List<(double, double)> _mcuDbAnchors = [
     (0.0005, -90.0),
     (0.05, -60.0),
-    (0.15, -40.0),
-    (0.41604, -20.0),
+    (2806 / 16383, -40.0),
+    (4789 / 16383, -30.0),
+    (6816 / 16383, -20.0),
+    (7693 / 16383, -15.0),
+    (8842 / 16383, -10.0),
+    (10847 / 16383, -5.0),
     (12864 / 16383, 0.0), // Cubase MCU feedback at unity gain.
     (1.0, 6.02),
   ];
@@ -50,6 +54,9 @@ abstract final class ControlValueFormatter {
     if (payload case McuActionPayload(target: McuTarget.vPot)) {
       final pos = vPotRing?.position;
       if (pos != null && pos >= 1 && pos <= 11) {
+        if (vPotRing?.mode != 1) {
+          return '${((pos / 11.0) * 100).round()}%';
+        }
         if (pos == 1) return 'L';
         if (pos == 11) return 'R';
         if (pos == 6) return 'C';
@@ -59,6 +66,28 @@ abstract final class ControlValueFormatter {
     }
     if (payload is RelativeCcPayload) return '$currentValue';
     return formatContinuous(payload, currentValue / 127.0);
+  }
+
+  static const List<String> _mcuMeterDbLadder = [
+    '',
+    '-60',
+    '-48',
+    '-36',
+    '-24',
+    '-18',
+    '-12',
+    '-9',
+    '-6',
+    '-4',
+    '-2',
+    '-1',
+    '0.0',
+  ];
+
+  /// Maps a 0..12 MCU meter segment level to an approximate dBFS readout.
+  static String formatMcuMeterDb(int level, {bool overload = false}) {
+    if (overload) return 'CLIP';
+    return _mcuMeterDbLadder[level.clamp(0, _mcuMeterDbLadder.length - 1)];
   }
 
   static double _interpolateDb(double normalized) {

@@ -10,11 +10,12 @@ import 'open_midi_screen.dart'; // For FaderBehavior type
 import 'design_system.dart';
 import 'midi_service.dart';
 import 'midi_settings_state.dart'
-    show huiHeaderLampsProvider, mcuFaderProvider, mcuRouteActiveProvider;
+    show mcuFaderProvider, mcuLcdStripProvider, mcuRouteActiveProvider;
 import 'midi_action_dispatcher.dart';
 import 'performance_ticker_mixin.dart';
 import 'widgets/control_config_modal.dart';
 import 'widgets/config_gesture_wrapper.dart';
+import 'widgets/mcu_meter_bar.dart';
 import 'layout_state.dart';
 import '../core/models/layout_models.dart';
 import '../core/models/action_payload.dart';
@@ -198,7 +199,7 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
   };
 
   int? _readFeedback() => switch (_mcuFaderStrip) {
-    final strip? => ref.read(midiServiceProvider).surfaceFaderValue(strip),
+    final strip? => ref.read(midiServiceProvider).mcuFaderValue(strip),
     null => ref.read(controlStateProvider).ccValues[_feedbackAddress],
   };
 
@@ -247,15 +248,6 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
       addManagedSubscription(
         ref.listenManual(mcuRouteActiveProvider, (_, next) {
           if (next.value == false) {
-            _midiAction.end();
-            _restoreFeedback();
-          }
-        }),
-      );
-      addManagedSubscription(
-        ref.listenManual(huiHeaderLampsProvider, (_, next) {
-          if (next.value == null &&
-              !(ref.read(mcuRouteActiveProvider).value ?? false)) {
             _midiAction.end();
             _restoreFeedback();
           }
@@ -533,15 +525,9 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
   @override
   Widget build(BuildContext context) {
     final waitingForMcu = _mcuFaderStrip != null && !_hasMcuPosition;
-    final showHuiPosition =
-        _mcuFaderStrip != null &&
-        ref.watch(
-          huiHeaderLampsProvider.select((lamps) => lamps.value != null),
-        );
     final canPerform =
         _mcuFaderStrip == null ||
-        (ref.watch(mcuRouteActiveProvider).value ?? false) ||
-        (showHuiPosition && _mcuFaderStrip! < 8);
+        (ref.watch(mcuRouteActiveProvider).value ?? false);
     final double labelFontSize = widget.isMobile ? 14.0 : 18.0;
     final double displayFontSize = widget.isMobile ? 34.0 : 52.0;
     final TextStyle displayTextStyle = TextStyle(
@@ -563,6 +549,11 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
           final bool isCompact = constraints.maxWidth < 80;
           final double horizontalInset = isCompact ? 3.0 : 16.0;
           final double displayPad = isCompact ? 4.0 : 12.0;
+          final double meterTop =
+              16.0 +
+              (_style.showNumericReadout ? (isCompact ? 36.0 : 70.0) : 0.0) +
+              (_style.showLabel ? 44.0 : 0.0) +
+              4.0;
 
           return Listener(
             onPointerDown: !canPerform
@@ -617,6 +608,16 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
                         child: activeTrack,
                       ),
                     ),
+                    if (_mcuFaderStrip != null && _mcuFaderStrip! < 8)
+                      Positioned(
+                        top: meterTop,
+                        bottom: 6,
+                        right: 2,
+                        width: 4,
+                        child: IgnorePointer(
+                          child: McuMeterBar(strip: _mcuFaderStrip!),
+                        ),
+                      ),
 
                     // Full-width TM1637 Display pinned at top with visible gap
                     Positioned(
@@ -671,26 +672,69 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
                               ),
                               alignment: Alignment.center,
                               child: _style.showLabel
-                                  ? FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        _ccLabel,
-                                        textAlign: TextAlign.center,
-                                        style:
-                                            AppText.performance(
-                                              color: Colors.white,
-                                              fontSize: isCompact
-                                                  ? 11.0
-                                                  : labelFontSize,
-                                              fontWeight: FontWeight.w700,
-                                              letterSpacing: isCompact
-                                                  ? 0.3
-                                                  : 1.0,
-                                            ).copyWith(
-                                              fontFamily: _style.fontFamily,
+                                  ? (_mcuFaderStrip != null &&
+                                            _mcuFaderStrip! < 8)
+                                        ? Consumer(
+                                            builder: (context, ref, _) {
+                                              final lcd = ref
+                                                  .watch(
+                                                    mcuLcdStripProvider(
+                                                      _mcuFaderStrip!,
+                                                    ),
+                                                  )
+                                                  .value;
+                                              final primaryStyle =
+                                                  AppText.performance(
+                                                    color: Colors.white,
+                                                    fontSize: isCompact
+                                                        ? 11.0
+                                                        : labelFontSize,
+                                                    fontWeight: FontWeight.w700,
+                                                    letterSpacing: isCompact
+                                                        ? 0.3
+                                                        : 1.0,
+                                                  ).copyWith(
+                                                    fontFamily:
+                                                        _style.fontFamily,
+                                                  );
+                                              final label =
+                                                  (lcd != null &&
+                                                      lcd.hasContent)
+                                                  ? lcd.stripLabel
+                                                  : _ccLabel;
+                                              return FittedBox(
+                                                fit: BoxFit.scaleDown,
+                                                child: Text(
+                                                  label,
+                                                  maxLines: 1,
+                                                  softWrap: false,
+                                                  textAlign: TextAlign.center,
+                                                  style: primaryStyle,
+                                                ),
+                                              );
+                                            },
+                                          )
+                                        : FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: Text(
+                                              _ccLabel,
+                                              textAlign: TextAlign.center,
+                                              style:
+                                                  AppText.performance(
+                                                    color: Colors.white,
+                                                    fontSize: isCompact
+                                                        ? 11.0
+                                                        : labelFontSize,
+                                                    fontWeight: FontWeight.w700,
+                                                    letterSpacing: isCompact
+                                                        ? 0.3
+                                                        : 1.0,
+                                                  ).copyWith(
+                                                    fontFamily:
+                                                        _style.fontFamily,
+                                                  ),
                                             ),
-                                      ),
-                                    )
+                                          )
                                   : const SizedBox.shrink(),
                             ),
                           ),

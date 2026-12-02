@@ -34,11 +34,8 @@ class MidiSettingsScreen extends ConsumerWidget {
     final String? autoStatus;
     if (protocol == MidiProtocolMode.auto) {
       final mcuDetected = ref.watch(mcuRouteActiveProvider).value == true;
-      final huiDetected = ref.watch(huiHeaderLampsProvider).value != null;
       autoStatus = mcuDetected
           ? 'Auto detected MCU'
-          : huiDetected
-          ? 'Auto detected HUI'
           : 'Auto listening · Generic MIDI';
     } else {
       autoStatus = null;
@@ -175,10 +172,6 @@ class MidiSettingsScreen extends ConsumerWidget {
                 DropdownMenuItem(
                   value: MidiProtocolMode.mcu,
                   child: Text('MCU'),
-                ),
-                DropdownMenuItem(
-                  value: MidiProtocolMode.hui,
-                  child: Text('HUI'),
                 ),
                 DropdownMenuItem(
                   value: MidiProtocolMode.auto,

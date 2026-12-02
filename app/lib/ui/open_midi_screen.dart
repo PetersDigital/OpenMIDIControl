@@ -21,7 +21,6 @@ import 'midi_settings_state.dart'
     show
         MidiProtocolMode,
         effectiveSurfaceLabelProvider,
-        huiHeaderLampsProvider,
         mcuLampLitProvider,
         mcuRouteActiveProvider,
         mcuSessionStatusProvider,
@@ -33,11 +32,13 @@ import 'settings_screen.dart';
 import 'midi_settings_screen.dart';
 import 'providers/config_ui_provider.dart';
 import 'widgets/config_gesture_wrapper.dart';
+import 'widgets/mcu_timecode_display.dart';
 import 'design_system.dart';
 import 'layout_state.dart';
 import 'editor_state.dart';
 import 'side_panel_state.dart';
 import 'widgets/dynamic_grid_renderer.dart';
+import 'widgets/mcu_mixer_surface.dart';
 import 'widgets/performance_grid_viewport.dart';
 import 'editor/widget_palette_panel.dart';
 import 'editor/page_settings_panel.dart';
@@ -343,7 +344,7 @@ class _MobilePortraitLayout extends ConsumerWidget {
         Container(
           height: 64,
           color: Theme.of(context).colorScheme.surfaceContainerLowest,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
@@ -357,7 +358,14 @@ class _MobilePortraitLayout extends ConsumerWidget {
                 ),
               ),
 
-              const Spacer(),
+              const Expanded(
+                child: Center(
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 8),
+                    child: McuTimecodeDisplay(),
+                  ),
+                ),
+              ),
 
               // RIGHT ZONE: Transport + Settings
               Row(
@@ -1198,33 +1206,23 @@ class _GridButtonState extends ConsumerState<_GridButton>
     if (payload != null) _gate.press(ref.read(midiServiceProvider), payload);
   }
 
-  void _handlePointerUp(
-    PointerEvent event,
-    McuActionPayload? mcuTarget, {
-    bool huiReady = false,
-  }) {
+  void _handlePointerUp(PointerEvent event, McuActionPayload? mcuTarget) {
     if (event.pointer != _pointer) return;
     setState(_release);
     final bounds = context.size;
     if (event is PointerUpEvent &&
-        (mcuTarget != null || huiReady) &&
+        mcuTarget != null &&
         bounds != null &&
         (Offset.zero & bounds).contains(event.localPosition)) {
-      _activate(null, mcuTarget, huiReady: huiReady);
+      _activate(null, mcuTarget);
     }
   }
 
-  void _activate(
-    ActionPayload? payload,
-    McuActionPayload? mcuTarget, {
-    bool huiReady = false,
-  }) {
+  void _activate(ActionPayload? payload, McuActionPayload? mcuTarget) {
     if (_pointer != null) return;
     final midi = ref.read(midiServiceProvider);
     if (mcuTarget != null) {
       midi.tapMcuSwitch(mcuTarget);
-    } else if (huiReady) {
-      unawaited(midi.tapHuiHeader(widget.role.index));
     } else if (payload != null) {
       _gate.press(midi, payload);
       _gate.release();
@@ -1238,19 +1236,7 @@ class _GridButtonState extends ConsumerState<_GridButton>
     final mcuRoute =
         (isAuto || protocol == MidiProtocolMode.mcu) &&
         (ref.watch(mcuRouteActiveProvider).value ?? false);
-    final huiLamps = isAuto || protocol == MidiProtocolMode.hui
-        ? ref.watch(huiHeaderLampsProvider).value
-        : null;
     final isMcu = mcuRoute || protocol == MidiProtocolMode.mcu;
-    final isHui = huiLamps != null || protocol == MidiProtocolMode.hui;
-    if (isHui || isAuto) {
-      ref.listen(huiHeaderLampsProvider, (previous, next) {
-        if ((previous?.value == null) != (next.value == null) &&
-            _pointer != null) {
-          setState(_release);
-        }
-      });
-    }
     ref.listen(midiProtocolModeProvider, (previous, next) {
       if (previous?.value != next.value && _pointer != null) setState(_release);
     });
@@ -1273,20 +1259,15 @@ class _GridButtonState extends ConsumerState<_GridButton>
       },
     );
 
-    final payload = isMcu || isHui
+    final payload = isMcu
         ? null
         : ref.watch(
             headerTransportMappingsProvider.select((m) => m[widget.role]),
           );
     final address = HeaderTransportMappingsNotifier.feedbackAddress(payload);
-    final enabled =
-        mcuTarget != null ||
-        huiLamps != null ||
-        (address != null && payload != null);
+    final enabled = mcuTarget != null || (address != null && payload != null);
     final isLit = mcuTarget != null
         ? ref.watch(mcuLampLitProvider(McuCodec.switchNote(mcuTarget)))
-        : huiLamps != null
-        ? (huiLamps & (1 << widget.role.index)) != 0
         : address != null &&
               ref.watch(
                 controlStateProvider.select(
@@ -1336,9 +1317,7 @@ class _GridButtonState extends ConsumerState<_GridButton>
       label: widget.role.label,
       enabled: enabled,
       selected: isLit,
-      onTap: enabled
-          ? () => _activate(payload, mcuTarget, huiReady: huiLamps != null)
-          : null,
+      onTap: enabled ? () => _activate(payload, mcuTarget) : null,
       child: ExcludeSemantics(
         child: RepaintBoundary(
           child: Listener(
@@ -1346,8 +1325,7 @@ class _GridButtonState extends ConsumerState<_GridButton>
             onPointerDown: enabled
                 ? (event) => _handlePointerDown(event, payload)
                 : null,
-            onPointerUp: (event) =>
-                _handlePointerUp(event, mcuTarget, huiReady: huiLamps != null),
+            onPointerUp: (event) => _handlePointerUp(event, mcuTarget),
             onPointerCancel: (event) => _handlePointerUp(event, null),
             child: LayoutBuilder(
               builder: (context, constraints) {
@@ -1448,6 +1426,7 @@ class _PerformanceZoneState extends ConsumerState<PerformanceZone> {
     });
 
     final isScrollable = pages.length > 4 || canPan;
+    final isEditorMode = ref.watch(editorModeProvider);
 
     return Column(
       children: [
@@ -1519,6 +1498,14 @@ class _PerformanceZoneState extends ConsumerState<PerformanceZone> {
                     children: pages.asMap().entries.map((entry) {
                       final index = entry.key;
                       final page = entry.value;
+                      if (!isEditorMode && isMcuMixerPage(page)) {
+                        return McuMixerSurface(
+                          key: ValueKey('mcu_surface_${page.id}'),
+                          pageId: page.id,
+                          isActive: currentPage == index,
+                          isMobile: widget.isMobile,
+                        );
+                      }
                       return DynamicGridRenderer(
                         key: ValueKey(page.id),
                         controls: page.controls,

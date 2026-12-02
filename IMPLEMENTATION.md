@@ -1,14 +1,14 @@
-## Implementation Roadmap
+# Implementation Roadmap
 
 Following the [Version Roadmap](README.md#version-roadmap-v0.1.0-to-v1.0.0), the implementation is structured as follows:
 
-### ✅ v0.1.0: Baseline
+## ✅ v0.1.0: Baseline
 
 - **Responsive UI Shell:** Building the "Console" using `LayoutBuilder` (Portrait Phone / Landscape Tablet).
 - **Core Fader Logic:** Multi-touch pointer capture and normalized `0.0..1.0` value domain.
 - **State Management:** Riverpod `Notifier` providers for transport-agnostic logic.
 
-### ✅ v0.1.5: MIDI Reliability & Logic Polish
+## ✅ v0.1.5: MIDI Reliability & Logic Polish
 
 - **Metadata Reconnection:** Switched from transient IDs to Name/Manufacturer fingerprints for robust USB hot-plugging.
 - **Virtual MIDI Bridge:** Native `VirtualMidiService.kt` to expose "OpenMIDIControl" as a device for other mobile apps.
@@ -16,7 +16,7 @@ Following the [Version Roadmap](README.md#version-roadmap-v0.1.0-to-v1.0.0), the
 - **Orientation Fix:** Dedicated `_MobileLandscapeLayout` to handle ultra-wide aspect ratios (19.5:9+).
 - **Active Port UI:** Translucent row highlighting in MIDI settings to visualize active "data pipes."
 
-### ✅ v0.2.0: Advanced USB MIDI & Dual-Path Routing
+## ✅ v0.2.0: Advanced USB MIDI & Dual-Path Routing
 
 - **True Peripheral Mode:** Native Android `MidiDeviceService` for class compliance on Windows 11.
 - **Dual-Path Routing:** High-speed native Kotlin transport for peripheral mode bypassing Flutter event loop.
@@ -29,7 +29,7 @@ Following the [Version Roadmap](README.md#version-roadmap-v0.1.0-to-v1.0.0), the
 - **Silent Dispatch Idle:** Replaced busy-wait polling with event-driven suspension in the native MIDI bridge.
 - **Thermal Stabilization:** Implemented Riverpod batching and direct animation-value assignment to reduce Dart VM and rendering overhead during heavy automation.
 
-### ✅ v0.2.1: Canonical Data & State Model
+## ✅ v0.2.1: Canonical Data & State Model
 
 - **MidiPortBackend Abstraction**: Unified interface for OS-native vs. raw USB driver fallback (MIDI 1.0 logic).
 - **Universal Payload Structure**: Introduction of the internal 32-bit UMP-ready MIDI format (32-bit `MidiEvent`).
@@ -42,7 +42,7 @@ Following the [Version Roadmap](README.md#version-roadmap-v0.1.0-to-v1.0.0), the
 
 - **SDK Exclusivity**: Enforced `minSdkVersion = 33` to provide native foundation for MIDI 2.0 and UMP.
 
-### ✅ v0.2.2 – Native UMP Backend Migration
+## ✅ v0.2.2 – Native UMP Backend Migration
 
 - **MidiParser Extraction**: Extracted UMP reconstruction logic into isolated, testable `MidiParser.kt` static object for comprehensive unit testing without Android Service mocks.
 - **Native UMP Transport**: `VirtualMidiService` and `PeripheralMidiService` enforce UMP via `TRANSPORT_UNIVERSAL_MIDI_PACKETS` flag.
@@ -52,7 +52,7 @@ Following the [Version Roadmap](README.md#version-roadmap-v0.1.0-to-v1.0.0), the
 - **Thermal Stabilization**: Fixed stream leaks, infinite update loops, MIDI flooding, and monotonic clock throttling. Optimized Riverpod batching and diagnostics disposal.
 - **Automated Test Suite**: 10+ test files covering native UMP parsing, Dart layer integration, widget tests, and stress testing.
 
-### ✅ v0.2.3 – Core Routing Engine Phase 1 & Hardening
+## ✅ v0.2.3 – Core Routing Engine Phase 1 & Hardening
 
 - **MidiRouter Graph**: Centralized DAG for N-to-N routing with reachability-based cycle prevention (`_canReach`), queue-based traversal, and object pooling.
 - **Extreme Thermal Optimization**:
@@ -62,7 +62,7 @@ Following the [Version Roadmap](README.md#version-roadmap-v0.1.0-to-v1.0.0), the
   - **Thermal Priority**: `appCategory="game"` for OS-level scheduler prioritization.
   - **State Reliability**: CC state replay, lazy-init map allocations, and fixed UMP word alignment for multi-word packets.
 
-### ✅ v0.3.0: Core Routing Engine, UMP, & Performance Hardening
+## ✅ v0.3.0: Core Routing Engine, UMP, & Performance Hardening
 
 - **DAG Routing Ecosystem**: Full integration of transformer nodes (`SplitNode`, `RemapNode`, `FilterNode`) allowing modular N-to-N manipulations inside the `MidiRouter`.
 - **Universal MIDI Packets (UMP) Migration**: Finalized transition to 32-bit `MidiEvent` architecture internally to secure MIDI 2.0 readiness.
@@ -97,7 +97,7 @@ Following the [Version Roadmap](README.md#version-roadmap-v0.1.0-to-v1.0.0), the
 - **Native Object Pooling**: Introduced reusable `LongArray` pools for native-to-Dart transit to eliminate garbage collection churn during automation bursts.
 - **Orientation Memory Leak Fix**: Tracked orientation changes via `didChangeDependencies` to prevent redundant `addPostFrameCallback` registration.
 
-### ✅ v0.4.0 – Dynamic Modular Layout Engine (Foundation)
+## ✅ v0.4.0 – Dynamic Modular Layout Engine (Foundation)
 
 - **Dynamic Page Management UI**: Interactive add/rename/reorder/delete of layout pages at runtime.
 - **PageType Enum**: Formal `PageType` enum on `LayoutPage` for type-safe routing.
@@ -108,7 +108,7 @@ Following the [Version Roadmap](README.md#version-roadmap-v0.1.0-to-v1.0.0), the
 - **Ticker & Throttle Fixes**: Dedicated per-fader outgoing throttle `Stopwatch`; `safeStartTicker` assertion guard.
 - **Min SDK Bump**: Flutter SDK constraint raised to `>=3.41.0`.
 
-### ✅ v0.4.1 – Layout Engine Hardening & Performance
+## ✅ v0.4.1 – Layout Engine Hardening & Performance
 
 - **Undo Page Deletion**: Added a snackbar undo action for accidental page deletes.
 - **Layout Reset**: Interactive reset-to-default-layout button in page management settings.
@@ -116,7 +116,7 @@ Following the [Version Roadmap](README.md#version-roadmap-v0.1.0-to-v1.0.0), the
 - **Extreme UI Performance**: Leaf-level Riverpod optimization, repaint boundaries for faders/buttons/lists, and decoupled settings/compositor rebuild paths.
 - **Hardening & Fixes**: Fixed connection lost dismiss reference leaks, reorderable list layout bugs, and GPG/CI pipeline upgrades.
 
-### ✅ v0.4.2 – Editor Mode
+## ✅ v0.4.2 – Editor Mode
 
 - **Drag-and-Drop Placement**: Interactive widget positioning within the layout grid with boundary snapping.
 - **Resizing**: Corner drag handle and two-finger pinch-to-resize support.
@@ -124,18 +124,18 @@ Following the [Version Roadmap](README.md#version-roadmap-v0.1.0-to-v1.0.0), the
 - **In-Editor Control Config**: Quick access settings handle for configuring controls directly in edit mode.
 - **Undo Control Deletion**: Interactive SnackBar undo action to restore accidentally deleted controls.
 
-### ✅ v0.4.3 – Persistence & Marketplace (Local Foundation)
+## ✅ v0.4.3 – Persistence & Marketplace (Local Foundation)
 
 - **JSON Schema Versioning & Migration**: `LayoutDocument` envelope (`schemaVersion: 1`), `LayoutManifest` metadata model, and extensible `LayoutSchemaMigrator` pipeline for v0→v1 upgrades of legacy layouts and `PresetSnapshot` files.
 - **Manifest Metadata UI**: `LayoutDocumentNotifier` and `ManifestEditorModal` in `FilesTab` for editing layout name, author, version, description, and comma-separated tags.
 - **Local Storage Persistence**: `LayoutStorageManager` saving `.omc` layout documents under `<app_documents>/layouts/{id}.omc`, `SharedPreferences` active document tracking, 1000ms debounced auto-save, lifecycle background flush, startup restoration, and `LayoutLibraryModal` for browsing/switching/deleting saved layouts.
 - **Hardened Import / Export**: Envelope-wrapped `.omc` sharing and validated imports with automatic legacy migration and SnackBar feedback.
 
-### ✅ v0.4.4 – Modular Engine Core & MCU Prerequisites
+## ✅ v0.4.4 – Modular Engine Core & MCU Prerequisites
 
 **Goal:** Establish the polymorphic message schema, global header transport mappings, stampable page templates, and per-widget styling so `v0.5.x` (MCU/HUI & MIDI 2.0) builds on a single clean schema without duplicate migrations.
 
-#### Phase 1 – `ActionPayload` Polymorphism & Schema Migration (`v1 → v2`)
+### Phase 1 – `ActionPayload` Polymorphism & Schema Migration (`v1 → v2`)
 
 - **Models (`app/lib/core/models/action_payload.dart`, `layout_models.dart`):**
   - Introduce an immutable polymorphic `ActionPayload` union/sealed model supporting:
@@ -151,7 +151,7 @@ Following the [Version Roadmap](README.md#version-roadmap-v0.1.0-to-v1.0.0), the
 - **Inspector (`app/lib/ui/widgets/control_config_modal.dart`):**
   - Add message-type selector (CC / Note / Pitch Bend / Relative CC) with type-specific inputs.
 
-#### Phase 2 – Header Transport Grid Wiring & Global Assignments
+### Phase 2 – Header Transport Grid Wiring & Global Assignments
 
 - **Global Persistence (`app/lib/ui/header_transport_state.dart`):**
   - Define 9 fixed `HeaderTransportRole` slots (`rewind`, `up`, `record`, `left`, `stop`, `right`, `fastForward`, `down`, `play`), kept separate from MCU `TransportAction`.
@@ -164,7 +164,7 @@ Following the [Version Roadmap](README.md#version-roadmap-v0.1.0-to-v1.0.0), the
 - **Legacy Layout Compatibility (`app/lib/core/models/layout_models.dart`, `layout_schema_migrator.dart`):**
   - Skip legacy `transportButton` entries during `v1`/`v2` page decoding while preserving the rest of the page and leaving global header mappings untouched.
 
-#### Phase 3 – Factory Page Template Gallery ("Stamp Logic")
+### Phase 3 – Factory Page Template Gallery ("Stamp Logic")
 
 - **Templates (`app/lib/core/models/page_templates.dart`, `app/lib/ui/editor/widget_palette_panel.dart`):**
   - Define immutable factory page templates (`Factory Fader Bank`, `4x4 Velocity Drum Grid`, `XY + Encoders`, and `8-Track Mixer Stub` / `8-CH MIXER`).
@@ -177,43 +177,43 @@ Following the [Version Roadmap](README.md#version-roadmap-v0.1.0-to-v1.0.0), the
   - Add a curated 12-color high-contrast palette picker (aligned with `DESIGN.md`), font picker, and visibility toggles in `ControlConfigModal` (`APPEARANCE`).
   - Wire `WidgetStyle` into `HybridTouchFader`, `HybridXYPad`, `VelocityDrumPad`, `EndlessEncoderWidget`, `Trigger`, and `Toggle` (`midi_buttons.dart`) via `ControlWidgetFactory` without introducing extra widget rebuilds.
 
-#### Verification (`v0.4.4`)
+### Verification (`v0.4.4`)
 
 - Dart unit & widget tests: `action_payload_test.dart`, `layout_schema_migrator_test.dart` (`v0 → v1 → v2` & `v1 → v2` round-trips), `header_transport_state_test.dart`, `header_transport_grid_test.dart`, `performance_tab_transport_test.dart`, `page_templates_test.dart`, `page_templates_ui_test.dart`, `widget_style_test.dart`, `widget_style_controls_test.dart`, `control_config_modal_style_test.dart`.
 - Full gate: `flutter analyze --fatal-infos`, `flutter test`, `.\gradlew.bat :app:testDebugUnitTest`, and on-device `.omc` export/import, header transport, template stamping, and `WidgetStyle` cold-restart persistence verification.
 
 ---
 
-### ✅ v0.4.5 – Visual Sovereignty & Expressive Pads
+## ✅ v0.4.5 – Visual Sovereignty & Expressive Pads
 
 **Goal:** Complete the remaining modular surface controls (`Global UI Scaling`, `AftertouchPad`, `LatchPad`) before starting protocol-layer work.
 
-#### Phase 1 – Global UI Scaling (Zoom & Pan)
+### Phase 1 – Global UI Scaling (Zoom & Pan)
 
 - **State & Settings (`app/lib/ui/global_ui_scale_state.dart`, `app/lib/ui/settings/tabs/performance_tab.dart`, `app/lib/ui/widgets/performance_grid_viewport.dart`, `open_midi_screen.dart`):**
   - Persist `globalUiScale` (`0.75..1.35`, default `1.0`) in `SharedPreferences` via `globalUiScaleProvider` (`GlobalUiScaleNotifier`).
   - Wrap the performance grid surface in `PerformanceGridViewport` with a toggleable **Pan grid** button beside the page tabs when scale `> 1.0`, ensuring pointer hit-testing and multi-touch coordinate mapping stay exact (plus scaled Edit Mode drag compensation in `EditorControlWrapper`).
 
-#### Phase 2 – `AftertouchPad` (Expressive Y-Axis Pressure / MPE-Lite)
+### Phase 2 – `AftertouchPad` (Expressive Y-Axis Pressure / MPE-Lite)
 
 - **Widget (`app/lib/ui/widgets/aftertouch_pad.dart`, `control_widget_factory.dart`):**
   - Add `ControlType.aftertouchPad`: emits `Note On` on touch-down (velocity from touch position/curve or fixed) and streams a configurable expression CC (default `CC 74`) from vertical `PointerMove` delta while held, emitting `Note Off` on pointer-up/cancel, reassignment, page switch, backgrounding, or disposal.
   - Enforce monotonic `Stopwatch` rate-limiting (`100Hz` / `10ms` window), `RepaintBoundary` + `ValueNotifier` isolation, and 30% unassigned opacity.
 
-#### Phase 3 – `LatchPad` (Timed Smart Trigger)
+### Phase 3 – `LatchPad` (Timed Smart Trigger)
 
 - **Widget (`app/lib/ui/widgets/latch_pad.dart`, `control_widget_factory.dart`):**
   - Add `ControlType.latchPad`: triggers active state (`127` / `Note On`) for a configurable duration (`0.5 s – 16.0 s`, `latchDurationMs`) with a `CustomPainter` countdown ring overlay (`RepaintBoundary` + `PerformanceTickerMixin` + `ValueNotifier`), tap-to-cancel toggling, and 30% unassigned opacity.
   - **Safety Guarantee:** Cancel active timers and send clean release (`0` / `Note Off`) on page switch, reassignment, widget disposal, or app backgrounding via `appLifecycleStateProvider`.
 
-#### Verification (`v0.4.5`)
+### Verification (`v0.4.5`)
 
 - Dart unit & widget tests: `global_ui_scale_state_test.dart`, `performance_grid_scale_test.dart`, `performance_tab_scale_test.dart`, `aftertouch_pad_test.dart`, `latch_pad_test.dart`, `editor_control_wrapper_polish_test.dart`, `layout_document_test.dart`, `page_templates_ui_test.dart`, and `control_config_modal_test.dart`.
 - Full gate & HITL (`R5CX14HSQTT` + `midi endpoint monitor`): `dart format`, `flutter analyze --fatal-infos`, `flutter test` (`291/291`), `:app:testDebugUnitTest`, cold-start `globalUiScale` persistence, live `AftertouchPad` (`Note On → CC 74 stream → Note Off`), `LatchPad` auto-expiry & page-swap release, non-overlapping narrow editor handles, and `UNDO` `SnackBar` auto-dismissal.
 
 ---
 
-### ⏳ v0.5.x – The MCU / HUI Protocol Series
+## ⏳ v0.5.x – The MCU Protocol Series
 
 > **Platform & Standards Context (see `REFERENCES.md` & `references/cubase/README.md`):**
 >
@@ -224,13 +224,13 @@ Following the [Version Roadmap](README.md#version-roadmap-v0.1.0-to-v1.0.0), the
 
 ---
 
-### ✅ v0.5.0 – Basic MCU Protocol Mapping & Native UMP High-Resolution Control
+## ✅ v0.5.0 – Basic MCU Protocol Mapping & Native UMP High-Resolution Control
 
 **Goal:** Deliver 14-bit MCU faders, relative V-Pots, strip and transport buttons, host feedback and native high-resolution UMP transport.
 
 Gate 0 passed on Cubase 15.0.40.324 and 16.0.5.174 per bench verification (`v0.5.0` complete). Keep handshake work in `v0.5.1`. MCU ingress decodes MT 2 and MT 4 bend, Note and CC feedback, including channel 16 time digits and V-Pot LED rings. Use the [series implementation and verification plan](docs/V0.5.x-V0.6.x_IMPLEMENTATION.md) for the released-code audit, wire vectors, commit boundaries and hardware criteria. The local [reference index](REFERENCES.md) and [bundled Cubase mappings](references/cubase/README.md) provide background. For the November 2026 bench, record the installed Windows service, Preview 14 components, native endpoint format, Cubase build and script revision separately. Cubase 16 adds Windows MIDI Services and independently updatable factory scripts. [Microsoft Preview 14](https://github.com/microsoft/MIDI/releases/tag/inbox-preview-14) · [Steinberg Cubase 16 release notes](https://www.steinberg.net/cubase/release-notes/16/)
 
-##### ✅ Phase 1 – Native Kotlin & Core Dart High-Res UMP Foundation
+### ✅ Phase 1 – Native Kotlin & Core Dart High-Res UMP Foundation
 
 *Complete (`1753e876`..`af498344`). See [completion record](docs/V0.5.0_QUALIFICATION_FINDINGS.md#9-phase-1--phase-2-completion-record).*
 
@@ -243,7 +243,7 @@ Gate 0 passed on Cubase 15.0.40.324 and 16.0.5.174 per bench verification (`v0.5
   - Retain 14-bit MCU bend and unsigned 32-bit native bend/CC values through immutable state. Scope feedback to the selected port, group and channel.
   - Pre-allocate precision-appropriate typed buffers with dirty masks in `UiStateSinkNode` and support two-word events in both paths of `NativeTransportSinkNode`.
 
-##### ✅ Phase 2 – Pure-Dart MCU Core Protocol Module (`app/lib/core/protocol/mcu/`)
+### ✅ Phase 2 – Pure-Dart MCU Core Protocol Module (`app/lib/core/protocol/mcu/`)
 
 *Complete (`b85bf3e9`, `ce9a299d`). See [completion record](docs/V0.5.0_QUALIFICATION_FINDINGS.md#9-phase-1--phase-2-completion-record).*
 
@@ -265,7 +265,7 @@ Gate 0 passed on Cubase 15.0.40.324 and 16.0.5.174 per bench verification (`v0.5
   - Pure normalization (`0.0..1.0` ↔ 14-bit `0..16383` & 32-bit UMP), MCU relative V-Pot delta encoding, and DAW feedback decoding (14-bit fader automation + Note LED states `0`=off, `1`=flash, `127`=on).
   - Implement `McuProtocolNode` as a `MidiRouter` `TransformerNode` so UI widgets remain transport-agnostic.
 
-##### ✅ Phase 3 – Widget Wiring & Built-In MCU Starter Template
+### ✅ Phase 3 – Widget Wiring & Built-In MCU Starter Template
 
 *Complete (`fb04111f`..`c453a411`). See [qualification findings](docs/V0.5.0_QUALIFICATION_FINDINGS.md#11-phase-3-follow-up-on-the-galaxy).*
 
@@ -274,7 +274,7 @@ Gate 0 passed on Cubase 15.0.40.324 and 16.0.5.174 per bench verification (`v0.5
 - **Header Transport Grid & Strip Buttons:** Automatically bind the 9 `HeaderTransportRole` cells in MCU mode to MCU Transport (`0x5B–0x5F`) and Cursor (`0x60–0x63`) Ch 1 Notes alongside channel strip MCU Note buttons with live DAW LED feedback, while keeping custom Generic MIDI `SharedPreferences` assignments intact when switching back.
 - **Starter Template & Adaptive Readouts:** Added **"MCU 8-Track Mixer"** (`PageTemplateId.mcuMixer8Track`) and `ControlValueFormatter` (`<=5`-char tabular numerals), plus wired USB MIDI 1.0 batching (`6d85a5e1`) and Android Back/Recents preservation (`d8c0c61d`).
 
-##### Verification (`v0.5.0`)
+### Verification (`v0.5.0`)
 
 - **Automated Suites:** `flutter analyze --fatal-infos` (no issues), full `flutter test` suite, and Android JUnit (`.\gradlew.bat :app:testDebugUnitTest`, `22` unit tests including batch boundary/ordering, `MidiParserTest`, `UmpPacketTest`).
 - **HITL & Qualification ([findings](docs/V0.5.0_QUALIFICATION_FINDINGS.md)):**
@@ -283,7 +283,7 @@ Gate 0 passed on Cubase 15.0.40.324 and 16.0.5.174 per bench verification (`v0.5
 
 ---
 
-#### ✅ v0.5.1 – Surface discovery, SysEx7 and UMP endpoint configuration
+## ✅ v0.5.1 – Surface discovery, SysEx7 and UMP endpoint configuration
 
 **Deliverable:** a reconnect-safe session that identifies MCU or HUI on a selected surface port and reports the opened MIDI transport and protocol. Begin with directional startup captures from Cubase 15 and 16. [Detailed phases, packets and exit tests](docs/V0.5.x-V0.6.x_IMPLEMENTATION.md#v051-discovery-and-handshake)
 
@@ -292,45 +292,51 @@ Gate 0 passed on Cubase 15.0.40.324 and 16.0.5.174 per bench verification (`v0.5
 3. **HUI heartbeat and header.** Respond to the host ping on the protocol worker. Protect Generic mode from false detection on note zero. Reuse the nine header roles with surface-to-host CC 0F/2F and host-to-surface LED feedback on CC 0C/2C (hex). Use the transport and cursor zone/port fixtures in the detailed plan. Record Cubase HUI and Pro Tools qualification separately. [HUI measurements](https://htlab.net/computer/protocol/mackie-control/HUI.pdf)
 4. **Capability and endpoint discovery.** Implement MIDI-CI v1.2 Discovery/Reply, MUID collision handling and truthful capability/size reporting. Use MT F UMP Stream for endpoint/function-block discovery and Stream Configuration, respecting platform-owned responders. Keep the physical port's known framing on timeout. Validate identity at build time. Allow 7C only for eligible non-commercial discovery fields. A commercial configuration enabling manufacturer identity requires an injected assigned ID. Offer a build with identity-dependent features disabled. [MIDI-CI and UMP changes](https://midi.org/details-about-midi-2-0-midi-ci-profiles-and-property-exchange-updated-june-2023) · [Identity policy](https://midi.org/new-midi-association-sysex-id-policies-as-of-oct-15-2025)
 
-**Progress and remaining work.** SysEx7, MCU readiness, HUI heartbeat and header controls, HUI 14-bit fader feedback with touch/writeback and dB readout, Auto detection, MIDI-CI Discovery, and UMP endpoint discovery are implemented and bench-tested. Live MCU updates resumed after a physical reconnect. All 15 non-destructive Cubase 16 MCU/Logic Control refresh probes returned zero fader channels (`0xE0..0xE8`); Cubase 16 requires Studio Setup **Reset** or live moves for full fader refresh, so controller-triggered full Cubase mixer sync is deferred to the `v0.6.0` Cubase MIDI Remote adapter. Deeper HUI switch/pan/bank support follows as a separate workstream. See the [v0.5.1 qualification findings](docs/V0.5.1_QUALIFICATION_FINDINGS.md) for results and acceptance criteria.
+**Progress and remaining work.** SysEx7, MCU readiness, HUI heartbeat and header controls, HUI 14-bit fader feedback with touch/writeback and dB readout, Auto detection, MIDI-CI Discovery, and UMP endpoint discovery are implemented and bench-tested. Live MCU updates resumed after a physical reconnect. All 15 non-destructive Cubase 16 MCU/Logic Control refresh probes returned zero fader channels (`0xE0..0xE8`); Cubase 16 requires Studio Setup **Reset** or live moves for full fader refresh, so controller-triggered full Cubase mixer sync is deferred to the `v0.7.0` Open Host Protocol (`OMC-HP`) + Cubase MIDI Remote adapter. Deeper HUI switch/pan/bank support was cancelled and HUI was dropped on `dev` post-`v0.5.1` (MCU-only moving forward). See the [v0.5.1 qualification findings](docs/V0.5.1_QUALIFICATION_FINDINGS.md) for results and acceptance criteria.
 
 **Exit evidence.** Kotlin framing vectors, deterministic worker/state-machine tests and Cubase cold/warm capture replay. Measure HUI replies against 50 ms under automation load; separately verify raw Stream responses on a capable UMP peer. Show surface mode and effective protocol in the connection indicator and MIDI Settings.
 
 ---
 
-#### ⏳ Current Focus: v0.5.2 – MCU displays, metering and bank feedback
+## ✅ v0.5.2 – MCU displays, metering and bank feedback
 
 **Deliverable:** responsive host-driven feedback for the eight-strip surface across selection, automation and channel/bank changes. [Decoder contracts and Cubase fixtures](docs/V0.5.x-V0.6.x_IMPLEMENTATION.md#v052-studio-feedback)
 
-1. **LCD.** Decode Mackie command 12 into 112 raw cells (56 × 2). Handle offsets, row crossings, special glyphs and partial writes. Publish dirty strip/row slices with fallback layout labels while waiting for the DAW.
-2. **Metering.** Add channel pressure to the selected MCU ingress, decode strip and level, keep overload latched until explicitly cleared. Bound paint cadence to visible frames and stop decay scheduling when idle or backgrounded.
-3. **Rings and transport display.** Decode CC 30–37 hex into ring mode, segment position and independent indicator. Decode CC 40–49 and 4A/4B into ten reversed time digits and two assignment cells with a glyph table and dot flags. Test mode-specific zero/extremes and single-digit writes. [Controller implementation observations](https://github.com/NicoG60/TouchMCU/blob/main/doc/mackie_control_protocol.md)
-4. **Bank reconciliation.** Send bank/channel navigation on MCU notes 2E/2F and 30/31. Track pending navigation separately from incoming host state. Clear obsolete peaks, preserve partial updates, and publish an absolute offset only with corroborating host evidence.
+1. **✅ LCD.** Decode Mackie command 12 into 112 raw cells (56 × 2). Handle offsets, row crossings, special glyphs and partial writes. Publish dirty strip/row slices with fallback layout labels while waiting for the DAW. Keep mixer UI state protocol-agnostic so both MCU and future `OMC-HP` host adapters drive the same widgets.
+2. **✅ Metering.** Add channel pressure to the selected MCU ingress, decode strip and level, keep overload latched until explicitly cleared. Bound paint cadence to visible frames and stop decay scheduling when idle or backgrounded.
+3. **✅ Rings and transport display.** Decode CC 30–37 hex into ring mode, segment position and independent indicator. Decode CC 40–49 and 4A/4B into ten reversed time digits and two assignment cells with a glyph table and dot flags. Test mode-specific zero/extremes and single-digit writes. [Controller implementation observations](https://github.com/NicoG60/TouchMCU/blob/main/doc/mackie_control_protocol.md)
+4. **✅ Bank reconciliation.** Send bank/channel navigation on MCU notes 2E/2F and 30/31. Track pending navigation separately from incoming host state. Clear obsolete peaks, preserve partial updates, and publish an absolute offset only with corroborating host evidence.
 
-**Exit evidence.** Capture renames, pan/assignment changes, overload, playback display and rapid bank navigation in a 17-track project on Cubase 15 and 16. Compare 60/120 Hz profile runs, process CPU increase, GC-related missed frames, idle scheduling and touch-release delivery. Record injected-only feedback separately from DAW-emitted feedback.
+**Exit evidence.** Capture renames, pan/assignment changes, overload, playback display and rapid bank navigation in a 17-track project on Cubase 15 and 16. Compare 60/120 Hz profile runs, process CPU increase, GC-related missed frames, idle scheduling and touch-release delivery. Record injected-only feedback separately from DAW-emitted feedback. See [v0.5.2 qualification findings](docs/V0.5.2_QUALIFICATION_FINDINGS.md) for verified Cubase 16 / Galaxy S24 Ultra results, thermal/CPU/GPU audit fixes, and items deferred to `v0.7.0` (`OMC-HP` + Cubase MIDI Remote).
 
 ---
 
-### ⏳ v0.6.0 – DAW adapters, macro engine and Android latency audit
+## ⏳ Current Focus: v0.6.0 – Wireless MIDI Transports (Network MIDI 2.0 & Optional BLE MIDI)
 
-**Deliverable:** editable macro sequences, an installable OpenMIDIControl Cubase MIDI Remote driver, companion mappings and a measured transport decision. The primary qualification hosts are Cubase 15 and 16. [Data contracts, host-specific implementation and benchmark design](docs/V0.5.x-V0.6.x_IMPLEMENTATION.md#v060-macros-daw-adapters-and-android-latency)
+**Deliverable:** end-to-end 32-bit UMP over Network MIDI 2.0 (UDP + DNS-SD) running concurrently alongside wired USB Generic MIDI, plus optional BLE MIDI for hardware synths and mobile peers. See [v0.7.x–v0.8.x implementation plan](docs/V0.7.x-V0.8.x_IMPLEMENTATION.md).
 
-1. **Macro engine and Inspector.** Add a versioned macro payload for MIDI, SysEx7, MCU, timed waits and named adapter commands. Plan v2→v3 layout migration, validate complete sequences on import, expose ordered editing and preview, and dispatch through a bounded cancellable per-session runner. Guard terminal releases, overlapping gestures and duplicate host commands with fake-clock and physical capture tests.
-2. **Cubase adapter.** Create an original ES5 `PetersDigital_OpenMIDIControl.js` under `scripts/daw/cubase/`. Bind physical ports, eight strips plus master, relative encoders and the existing transport roles to Mixer, Quick Controls, EQ, Sends and Transport mappings. Use host callbacks first and probe available DirectAccess methods. Use a dedicated Channel Voice route for version, page/bank, command acknowledgements, UTF-8 names and colors. Use length-delimited seven-bit data and verify ordering and translation on each backend. Package as `.midiremote`; exercise clean import and deactivate/reactivate in each target host. [Steinberg API versions](https://steinbergmedia.github.io/midiremote_api_doc/versions/) · [Local Cubase mapping references](references/cubase/README.md)
-3. **Other DAWs.** Provide separate REAPER CSI MIDI surfaces/zones, a version-pinned Live Python Remote Script, and a Logic control-surface profile with documented assignments. An OSC route for REAPER requires a MIDI↔OSC bridge. Qualify each artifact's installation, input, feedback, restart and removal on its actual host. Record the Mac/Logic qualification separately.
-4. **Android latency decision.** Instrument touch, Dart dispatch, bridge, Kotlin write/receive, echo and Flutter paint. Compare repeatable 120 Hz load traces under identical route, refresh rate and thermal conditions. Measure parser microbenchmarks and end-to-end percentiles separately. Prototype AMidi/FFI only when the transport stage causes a measured budget miss. Preserve Kotlin fallback, timing and byte/UMP parity. [Android AMidi guide](https://developer.android.com/ndk/guides/audio/midi) · [Repository performance targets](TESTING.md)
+1. **Network MIDI 2.0 (UDP + DNS-SD):** Implement Network MIDI 2.0 discovery, invitations, UMP framing, and an independent Windows/macOS MCU surface route alongside wired USB Generic MIDI without cross-routing. Preserve adjacent 32-bit values end to end on Wi-Fi and qualify Cubase 15/16 per backend.
+2. **BLE MIDI (Optional Phase 2):** Add optional BLE MIDI transport for hardware synths, pedals, and mobile peers, keeping it decoupled from the core router and surface codecs.
 
-**Exit evidence.** Macro migration and cancellation fixtures, two Cubase install/feedback reports, per-adapter support matrix, trace-backed Kotlin/AMidi decision and the full app/native regression suite. v0.6.0 is the feature milestone currently defined for v0.6.x. Assign subsequent patch work from qualified host/build regressions.
+---
 
-## v0.7.x and v0.8.x — Wireless performance and layout tools
+## ⏳ v0.7.0 – Open Host Protocol (`OMC-HP`), Macro Engine & Reference DAW Adapters
+
+**Deliverable:** a DAW-agnostic Open Host Protocol (`OMC-HP`), editable macro sequences (`v2 → v3`), Reference Adapter #1 (Cubase MIDI Remote), and a contributor adapter starter kit.
+
+1. **Open Host Protocol (`OMC-HP`):** Define `docs/HOST_PROTOCOL.md` and `OmcHostProtocolNode` over MIDI/SysEx7 so any DAW adapter can push auto-resync snapshots, 1-by-1 continuous pan, Track Monitor state, exact formatted dB strings, full UTF-8 track names, RGB track colors, and bank offsets into the shared mixer UI.
+2. **Reference Adapter #1 (Cubase):** Create an original ES5 `PetersDigital_OpenMIDIControl.js` under `scripts/daw/cubase/` packaged as `.midiremote`, implementing `OMC-HP` for Mixer, Quick Controls, EQ, Sends, and Transport. [Steinberg API versions](https://steinbergmedia.github.io/midiremote_api_doc/versions/) · [Local Cubase mapping references](references/cubase/README.md)
+3. **Macro engine & Contributor Adapters:** Add `MacroActionPayload` (`v2 → v3` migration) with a bounded cancellable runner, plus contributor adapter templates/mappings for REAPER, Ableton Live, Bitwig/FL, and Logic.
+
+## v0.7.x and v0.8.x — Latency Audit, Expressive Controls & Ecosystem Tools
 
 | Milestone | Planned capability | Release evidence |
 | --- | --- | --- |
-| v0.7.0 | Network MIDI 2.0 over UDP with DNS-SD discovery and an independent Windows MCU/HUI route alongside wired Generic MIDI | Verify both routes working concurrently without cross-routing. Preserve adjacent 32-bit values end to end on Wi-Fi. Record Cubase 15 and 16 results per backend, and qualify macOS and Linux peers individually. |
+| v0.7.x | Android latency audit (Kotlin vs. AMidi/FFI decision under full USB + Network + Metering + `OMC-HP` load) | Compare repeatable 120 Hz load traces; prototype AMidi/FFI only if transport causes a measured budget miss while preserving Kotlin fallback. |
 | v0.7.x | Polyphonic MPE grid and multi-touch XY/XYZ morph pads | Independent per-finger pitch, timbre and pressure, reliable note release and reproducible interpolation across saved snapshots. |
 | v0.7.x | Haptic detents, accessible values and optional audio/visual cues | Verify calibrated unity and center feedback, TalkBack operation and MIDI timing under automation on the Galaxy. |
 | v0.8.0 | Browser layout editor served by the phone on the LAN | Pair a desktop browser, edit with live preview and round-trip a saved layout through disconnect and concurrent edits. |
 | v0.8.x | GitHub-backed community layout exchange | Review, verify, preview and import a template while preserving customized local copies and offline access. |
 | v0.8.x | Foldable, DeX and multi-window dual-pane layouts | Operate an MCU mixer and a second page through one MIDI session with the existing 3×3 transport. Verify resize, focus and gesture cleanup. |
 
-The Galaxy S24 Ultra's verified Android 17 USB peripheral route remains MIDI 1.0. Through v0.6.x, finish and qualify the wired modes while keeping route bindings separate from layouts and control-surface codecs independent of transport. Beginning with v0.7.0, use USB for Generic MIDI and Network MIDI 2.0 through Windows MIDI Services for the simultaneous MCU/HUI route. Detailed steps, source references and acceptance tests are in the [v0.7.x–v0.8.x implementation plan](docs/V0.7.x-V0.8.x_IMPLEMENTATION.md).
+The Galaxy S24 Ultra's verified Android 17 USB peripheral route remains MIDI 1.0. Through v0.5.2, finish and qualify wired standalone MCU while keeping route bindings separate from layouts and control-surface codecs independent of transport. Beginning with v0.6.0, use USB for Generic MIDI and Network MIDI 2.0 through Windows MIDI Services for the simultaneous MCU/surface route, followed by `OMC-HP` and DAW adapters in v0.7.0. Detailed steps, source references and acceptance tests are in the [v0.7.x–v0.8.x implementation plan](docs/V0.7.x-V0.8.x_IMPLEMENTATION.md).

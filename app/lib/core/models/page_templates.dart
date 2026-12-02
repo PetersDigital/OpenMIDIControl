@@ -315,10 +315,10 @@ abstract final class FactoryPageTemplates {
         TemplateControlSpec(
           idPrefix: 'encoder',
           type: ControlType.encoder,
-          defaultCc: 20 + i,
+          defaultCc: 24 + i,
           channel: 0,
           customName: 'ENC ${i + 1}',
-          payload: CcPayload(channel: 0, cc: 20 + i),
+          payload: CcPayload(channel: 0, cc: 24 + i),
           x: 4 + (i % 2) * 2,
           y: (i ~/ 2) * 2,
           width: 2,

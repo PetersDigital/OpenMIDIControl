@@ -23,6 +23,8 @@ class EndlessEncoderWidget extends ConsumerStatefulWidget {
   final Color? accentColor;
   final String? fontFamily;
   final bool showNumericReadout;
+  final bool continuousVPotArc;
+  final bool enableVPotPush;
 
   const EndlessEncoderWidget({
     super.key,
@@ -35,6 +37,8 @@ class EndlessEncoderWidget extends ConsumerStatefulWidget {
     this.accentColor,
     this.fontFamily,
     this.showNumericReadout = true,
+    this.continuousVPotArc = false,
+    this.enableVPotPush = true,
   });
 
   @override
@@ -222,9 +226,10 @@ class _EndlessEncoderWidgetState extends ConsumerState<EndlessEncoderWidget>
   Widget build(BuildContext context) {
     final vPot = _vPot;
     final vPotRing = vPot != null
-        ? ref.watch(mcuVPotRingProvider(vPot.strip!)).value
+        ? (ref.watch(mcuVPotRingProvider(vPot.strip!)).value ??
+              ref.read(midiServiceProvider).mcuVPotRing(vPot.strip!))
         : null;
-    final monitorLit = vPot != null && _vPotPushActive;
+    final monitorLit = vPot != null && widget.enableVPotPush && _vPotPushActive;
     final canPerform =
         widget.isActive &&
         (vPot == null || (ref.watch(mcuRouteActiveProvider).value ?? false));
@@ -246,13 +251,15 @@ class _EndlessEncoderWidgetState extends ConsumerState<EndlessEncoderWidget>
           final double effectiveSize = size.isInfinite ? 100.0 : size;
 
           return GestureDetector(
-            onTap: canPerform && vPot != null
+            onTap: canPerform && vPot != null && widget.enableVPotPush
                 ? () {
                     ref.read(midiServiceProvider).tapMcuSwitch(vPot);
                     setState(() => _vPotPushActive = !_vPotPushActive);
                   }
                 : null,
-            onLongPress: canPerform && vPot != null ? () {} : null,
+            onLongPress: canPerform && vPot != null && widget.enableVPotPush
+                ? () {}
+                : null,
             onPanStart: canPerform ? _handleDragStart : null,
             onPanUpdate: canPerform ? _handleDragUpdate : null,
             onPanEnd: canPerform ? (_) => _finishDrag() : null,
@@ -273,29 +280,37 @@ class _EndlessEncoderWidgetState extends ConsumerState<EndlessEncoderWidget>
                         rotation: _visualRotation,
                         baseColor: monitorLit
                             ? const Color(0xFFFFB300)
-                            : const Color(0xFF23262B),
+                            : (widget.continuousVPotArc
+                                  ? const Color(0xFF1B1F27)
+                                  : const Color(0xFF23262B)),
                       ),
                     ),
                   ),
 
                   // LED Ring
                   Semantics(
-                    container: vPot != null,
-                    label: vPot == null
-                        ? null
-                        : (monitorLit ? 'Monitor ON' : 'Monitor OFF'),
+                    container: vPot != null && widget.enableVPotPush,
+                    label: vPot != null && widget.enableVPotPush
+                        ? (monitorLit ? 'Monitor ON' : 'Monitor OFF')
+                        : null,
                     child: SizedBox(
                       width: effectiveSize,
                       height: effectiveSize,
                       child: CustomPaint(
                         painter: _LedRingPainter(
                           value: vPot == null ? _currentValue : 0,
-                          inactiveColor: const Color(0xFF0C0E12),
+                          inactiveColor: widget.continuousVPotArc
+                              ? const Color(0xFF090B0F)
+                              : const Color(0xFF0C0E12),
                           accentColor: widget.accentColor,
                           isVPot: vPot != null,
                           vPotPosition: vPot != null
                               ? vPotRing?.position
                               : null,
+                          vPotRingMask: vPot != null
+                              ? vPotRing?.ringState.segmentMask
+                              : null,
+                          continuousVPotArc: widget.continuousVPotArc,
                         ),
                       ),
                     ),
@@ -371,6 +386,8 @@ class _LedRingPainter extends CustomPainter {
   final Color? accentColor;
   final bool isVPot;
   final int? vPotPosition;
+  final int? vPotRingMask;
+  final bool continuousVPotArc;
 
   _LedRingPainter({
     required this.value,
@@ -378,6 +395,8 @@ class _LedRingPainter extends CustomPainter {
     this.accentColor,
     this.isVPot = false,
     this.vPotPosition,
+    this.vPotRingMask,
+    this.continuousVPotArc = false,
   });
 
   @override
@@ -402,28 +421,94 @@ class _LedRingPainter extends CustomPainter {
         _inactivePaint,
       );
 
-      final pos = vPotPosition;
-      if (pos != null && pos >= 1 && pos <= 11) {
-        final panColor = accentColor ?? const Color(0xFF64B5F6);
-        if (pos == 6) {
+      final mask = vPotRingMask;
+      final panColor = accentColor ?? const Color(0xFF64B5F6);
+      if (continuousVPotArc) {
+        if (vPotPosition == 6 || mask == (1 << 5)) {
           _dotPaint.color = panColor;
           canvas.drawCircle(
             Offset(center.dx, center.dy - panRadius),
-            panStroke * 0.7,
+            panStroke * 0.75,
             _dotPaint,
           );
         } else {
-          final sweep = ((pos - 6) / 5.0) * (135 * math.pi / 180);
-          _activePaint
-            ..color = panColor
-            ..strokeWidth = panStroke;
+          int? targetPos = vPotPosition;
+          if (targetPos == null && mask != null && mask != 0) {
+            for (var i = 0; i < 11; i++) {
+              if ((mask & (1 << i)) != 0) {
+                if (i < 5) {
+                  targetPos = i + 1;
+                  break;
+                } else if (i > 5) {
+                  targetPos = i + 1;
+                }
+              }
+            }
+          }
+          if (targetPos != null && targetPos >= 1 && targetPos <= 11) {
+            final sweep = ((targetPos - 6) / 5.0) * (135 * math.pi / 180);
+            _activePaint
+              ..color = panColor
+              ..strokeWidth = 3.0
+              ..strokeCap = StrokeCap.butt;
+            canvas.drawArc(
+              Rect.fromCircle(center: center, radius: panRadius),
+              -math.pi / 2,
+              sweep,
+              false,
+              _activePaint,
+            );
+          }
+        }
+        return;
+      }
+      if (mask == (1 << 5)) {
+        _dotPaint.color = panColor;
+        canvas.drawCircle(
+          Offset(center.dx, center.dy - panRadius),
+          panStroke * 0.7,
+          _dotPaint,
+        );
+      } else if (mask != null && mask != 0) {
+        const segmentSweep = maxSweepAngle / 11;
+        const gapSweep = 0.04;
+        _activePaint
+          ..color = panColor
+          ..strokeWidth = panStroke;
+        for (var i = 0; i < 11; i++) {
+          if ((mask & (1 << i)) == 0) continue;
+          final segStart = startAngle + i * segmentSweep + gapSweep / 2;
           canvas.drawArc(
             Rect.fromCircle(center: center, radius: panRadius),
-            -math.pi / 2,
-            sweep,
+            segStart,
+            segmentSweep - gapSweep,
             false,
             _activePaint,
           );
+        }
+      } else {
+        final pos = vPotPosition;
+        if (pos != null && pos >= 1 && pos <= 11) {
+          if (pos == 6) {
+            _dotPaint.color = panColor;
+            canvas.drawCircle(
+              Offset(center.dx, center.dy - panRadius),
+              panStroke * 0.7,
+              _dotPaint,
+            );
+          } else {
+            final sweep = ((pos - 6) / 5.0) * (135 * math.pi / 180);
+            _activePaint
+              ..color = panColor
+              ..strokeWidth = panStroke;
+            canvas.drawArc(
+              Rect.fromCircle(center: center, radius: panRadius),
+              -math.pi / 2,
+              sweep,
+              false,
+              _activePaint,
+            );
+          }
         }
       }
       return;
@@ -485,7 +570,9 @@ class _LedRingPainter extends CustomPainter {
         oldDelegate.inactiveColor != inactiveColor ||
         oldDelegate.accentColor != accentColor ||
         oldDelegate.isVPot != isVPot ||
-        oldDelegate.vPotPosition != vPotPosition;
+        oldDelegate.vPotPosition != vPotPosition ||
+        oldDelegate.vPotRingMask != vPotRingMask ||
+        oldDelegate.continuousVPotArc != continuousVPotArc;
   }
 }
 

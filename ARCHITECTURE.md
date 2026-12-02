@@ -74,7 +74,7 @@ The trajectory prioritizes architectural purity and deterministic routing before
   - **Batched Wired USB Controller Writes & Adaptive Readouts**: Coalesces up to 8 complete CC messages per Android write in `MainActivity.kt` (flushing before edges and final values), formats context-aware `<=5`-char tabular readouts via `ControlValueFormatter`, and preserves live MIDI sessions across Android Back/Recents transitions via `PopScope` → `moveTaskToBack(true)` + `HybridTouchFader` resume re-sync.
 - **PerformanceTickerMixin Stability**: Centralized lifecycle management for interactive widgets with managed disposal, background recovery, and **safeStartTicker** guards to prevent "already active" or "disposed" assertion crashes during rapid UI updates.
 - **Single Source of Truth (SSoT)**: Migrated all UI components to read MIDI identifiers and behaviors directly from the central `LayoutState` notifier, eliminating redundant state synchronization and configuration drift.
-- **Protocol & Scripting (v0.5.x - v0.6.0)**: Native MCU/HUI support followed by official DAW remote scripts (Ableton/Cubase/Logic).
+- **Protocol, Wireless & Open Host API (v0.5.x - v0.7.0)**: Native MCU support (`v0.5.x`), Wireless MIDI transports (`v0.6.0` Network MIDI 2.0 + optional BLE MIDI), followed by the DAW-agnostic Open Host Protocol (`OMC-HP`) and reference DAW adapters (`v0.7.0`).
 - **NDK Fast Path (Conditional, Later)**: High-performance C++ migration will only occur if benchmarks identify Kotlin/JVM as the absolute latency bottleneck after the layout/editor roadmap lands.
 
 Connection lifecycle (text diagram):
@@ -246,9 +246,14 @@ The fader behavior logic (Jump/Hybrid/Catch-up) is centralized. It intercepts bo
 ### 6.6 Surface discovery and endpoint configuration (v0.5.1)
 
 - Android assembles SysEx7 per port and UMP group. Complete SysEx7 frames and four-word Stream packets use a bounded, generation-tagged control channel alongside the Channel Voice path.
-- The selected surface mode and opened transport are independent. Auto uses MCU startup traffic or a sustained HUI heartbeat cadence. HUI replies on the native path. The existing transport grid consumes host lamp updates.
+- The selected surface mode and opened transport are independent. Auto detects MCU startup traffic on the selected bidirectional port. (HUI support was dropped post-`v0.5.1`; OpenMIDIControl is MCU-only moving forward.)
 - MIDI-CI Discovery is gated by build identity and runs on the selected bidirectional route. UMP Stream discovery reports peer protocol and function blocks. Android owns local framing. A compatible virtual peer can be asked to disable JR timestamps.
 - Reconnect clears cached MCU feedback. Host traffic confirms readiness, and individual mixer values remain unknown until fresh feedback arrives. See the [qualification findings](docs/V0.5.1_QUALIFICATION_FINDINGS.md).
+
+### 6.7 MCU displays, metering and bank feedback (v0.5.2)
+
+- `McuSurfaceController` decodes Mackie LCD SysEx (`0x12`, 112 cells), Channel Pressure metering (`0xD0`), V-Pot LED rings (`CC 0x30..0x37`), and 10-digit timecode + 2-char assignment (`CC 0x40..0x4B`).
+- `McuMixerSurface` renders 4-track + Master (compact) / 8-track + Master (wide) strips with `ValueNotifier`-isolated meters/faders, cached `McuMeterBar` shaders, leaf `RepaintBoundary` layers, `±4`/`±8` clamped-bank navigation with frozen settle display, and a mutually exclusive `idle`/`manualBankPending`/`autoFollowCooldown` state machine with `FOLLOW`/`LOCKED` and `hasHeldMcuFader` touch veto. See the [v0.5.2 qualification findings](docs/V0.5.2_QUALIFICATION_FINDINGS.md).
 
 ## 7. Connection Lifecycle
 
@@ -302,7 +307,7 @@ State machine must be explicit and testable.
 - **Stream Throttling**: The `ControlStateNotifier` implements a throttled per-CC update stream, deduplicating high-frequency redundant MIDI events before they are dispatched to the UI bridge.
 - **O(1) State Equality**: The `ControlState` model implements equality checks based strictly on a monotonically increasing `version` counter, eliminating $O(N)$ collection comparisons during Riverpod state transitions.
 - **Native Deduplication Buffers**: `MainActivity.kt` maintains 16k-entry `IntArray` and `LongArray` buffers to perform O(1) deduplication and rate-limiting for every possible MIDI CC/Channel combination at the native boundary.
-- **Performance Evaluation (Planned v0.6.0):** Strict benchmarking of the Kotlin Coroutine pipeline against native DAW integrations and Windows MIDI Services `<1µs` timestamps.
+- **Performance Evaluation (Planned v0.7.x):** Strict benchmarking of the Kotlin Coroutine pipeline against native DAW integrations and Windows MIDI Services `<1µs` timestamps under full USB + Network + Metering + `OMC-HP` load.
 - **C++ Audio Layer (Conditional, Later):** If Kotlin limits are hit, migrate the hot data path to Android's native `AMidi` C API and Dart FFI shared memory. The internal data model is already **32-bit UMP-aligned** (v0.2.1) to support this transition.
 
 ### G. Lifecycle & Performance Hardening (v0.3.0)

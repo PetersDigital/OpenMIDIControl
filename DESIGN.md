@@ -77,6 +77,7 @@ If contrast ratios require a boundary, use a **Ghost Border**: `outline_variant`
 ### Fader Ribbons (Signature Component)
 
 ...
+
 * **Corners:** All fader tracks and thumbs must use `rounded-md` (0.375rem).
 
 ### Dynamic Connection Island (Signature Component)
@@ -96,11 +97,14 @@ To prevent accidental simultaneous activation in high-stakes environments:
 ### Buttons & Inputs
 
 * **Buttons:** Use `rounded-md` (0.375rem). Primary buttons use a solid `primary_container` fill. Tertiary buttons should be "Ghost" style (no fill, subtle `outline_variant` hover state).
+
 ### Unassigned State (The "Blank Slate")
+
 To maintain the technical precision of the console while allowing for modular growth:
-- **Visuals**: Unassigned MIDI controls (CC -1) must be visually dimmed to **30% opacity** (`surface_variant`).
-- **Readout**: The primary data label must display **"UNASSIGNED"** in `label-sm` (Space Grotesk) all-caps.
-- **Interaction**: Pointer events and MIDI transmission are suppressed for unassigned controls to prevent accidental data noise.
+* **Visuals**: Unassigned MIDI controls (CC -1) must be visually dimmed to **30% opacity** (`surface_variant`).
+* **Readout**: The primary data label must display **"UNASSIGNED"** in `label-sm` (Space Grotesk) all-caps.
+* **Interaction**: Pointer events and MIDI transmission are suppressed for unassigned controls to prevent accidental data noise.
+
 * **Input Fields:** Recess inputs using `surface_container_lowest`. Use `on_surface_variant` for placeholder text to maintain the moody, low-light aesthetic.
 * **No Dividers:** Forbid the use of divider lines in lists. Use vertical white space (`spacing-4` or `1.4rem`) or a subtle shift to `surface_container_low` on hover to separate items.
 
@@ -131,7 +135,7 @@ Treat the command center as the "instrument cluster" for the console: 30% of the
   * `usbConnected`: Deep green border (`Colors.green.shade900`), `Colors.green.shade400` icon/title. "USB HOST CONNECTED". (DAW traffic detected).
   * `available`: Amber border/title. "MIDI DEVICES AVAILABLE". (Non-peripheral hardware detected).
   * `connectionLost`: Red border/title. "CONNECTION LOST" (transient state).
-* **Control grid:** The drop-down 3×3 header transport grid (`Rewind / Up / Record`, `Left / Stop / Right`, `Fast Forward / Down / Play`) serves as the dedicated global transport surface rather than a placeable page widget. Preserve the existing glyphs, sizing, spacing, and `surface_container` tiers across portrait and landscape layouts; keep assignment editing inside **Settings → Performance → Transport Assignments** (defaulting every role to Unassigned) so performance-mode taps only send MIDI, and reflect incoming host feedback with a lit state on each assigned cell. In future protocol modes (`v0.5.0` MCU, `v0.5.1` HUI), these 9 semantic roles auto-bind to protocol-native transport and navigation commands with live DAW LED feedback without overwriting manual Generic MIDI assignments.
+* **Control grid:** The drop-down 3×3 header transport grid (`Rewind / Up / Record`, `Left / Stop / Right`, `Fast Forward / Down / Play`) serves as the dedicated global transport surface rather than a placeable page widget. Preserve the existing glyphs, sizing, spacing, and `surface_container` tiers across portrait and landscape layouts; keep assignment editing inside **Settings → Performance → Transport Assignments** (defaulting every role to Unassigned) so performance-mode taps only send MIDI, and reflect incoming host feedback with a lit state on each assigned cell. In future protocol modes (`v0.5.0+` MCU), these 9 semantic roles auto-bind to protocol-native transport and navigation commands with live DAW LED feedback without overwriting manual Generic MIDI assignments.
 * **Connections Branding:**
   * Manual overrides and USB mode toggles use the `primary_container` color for active switches.
   * Device tiles use `surface_container_low` with `primary_container` translucent highlighting (10% alpha) when active.
