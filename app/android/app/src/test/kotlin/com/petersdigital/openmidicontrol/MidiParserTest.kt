@@ -316,4 +316,26 @@ class MidiParserTest {
         assertTrue(longArrayOf(-2, 42, 2, 0x40E00000, 0, timestamp, 0x40E00000, 0xFFFFFFFF, timestamp)
             .contentEquals(batch))
     }
+
+    @Test
+    fun testChannelPressureForwardsLegacyAndUmp() {
+        val buffer = MidiParser.IncomingEventsBuffer(4)
+        MidiParser.processMidiPayload(
+            msg = byteArrayOf(0xD0.toByte(), 0x2A),
+            offset = 0,
+            count = 2,
+            timestamp = 100L,
+            isVirtual = false,
+            incomingEventsSink = buffer,
+            suppressionWindowNs = 0L,
+            lastSentTime = LongArray(0),
+            isUmpTransport = false,
+        )
+        MidiParser.processChannelVoice(0x20D02A00, 0, 200L, false, buffer, 0L, LongArray(0))
+        val batch = LongArray(9)
+        buffer.drainToBatch(batch, generation = 1L)
+        assertEquals(2L, batch[2])
+        assertEquals(0x20D02A00L, batch[3])
+        assertEquals(0x20D02A00L, batch[6])
+    }
 }

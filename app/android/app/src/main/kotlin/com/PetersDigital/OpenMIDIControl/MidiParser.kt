@@ -111,6 +111,10 @@ object MidiParser {
                     val data2 = msg[i + 2].toInt() and 0xFF
                     forwardMidiEvent(0, statusByte, data1, data2, timestamp, isVirtual, incomingEventsSink, suppressionWindowNs, lastSentTime)
                     i += 3
+                } else if (i + 1 < offset + count && statusNibble == 0xD0) {
+                    val data1 = msg[i + 1].toInt() and 0xFF
+                    forwardMidiEvent(0, statusByte, data1, 0, timestamp, isVirtual, incomingEventsSink, suppressionWindowNs, lastSentTime)
+                    i += 2
                 } else {
                     // Unhandled legacy message or incomplete buffer; just advance by 1 to recover
                     i += 1
@@ -147,7 +151,7 @@ object MidiParser {
         }
         val status = (word0 ushr 16) and 0xFF
         when (status and 0xF0) {
-            0x80, 0x90, 0xB0, 0xE0 -> forwardMidiEvent(
+            0x80, 0x90, 0xB0, 0xD0, 0xE0 -> forwardMidiEvent(
                 (word0 ushr 24) and 0xF, status, (word0 ushr 8) and 0xFF, word0 and 0xFF,
                 timestamp, isVirtual, sink, suppressionWindowNs, lastSentTime
             )

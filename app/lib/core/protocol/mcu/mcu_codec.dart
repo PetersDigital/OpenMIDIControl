@@ -4,6 +4,7 @@
 import '../../models/action_payload.dart';
 import '../../models/midi_event.dart';
 import 'mcu_lcd_state.dart';
+import 'mcu_meter_state.dart';
 
 enum McuLampState { off, flashing, on }
 
@@ -48,6 +49,14 @@ final class McuLcdFeedback extends McuFeedback {
 
   final int strip;
   final McuLcdStrip lcd;
+}
+
+final class McuMeterFeedback extends McuFeedback {
+  const McuMeterFeedback(this.strip, this.code, {this.state});
+
+  final int strip;
+  final int code;
+  final McuMeterState? state;
 }
 
 abstract final class McuCodec {
@@ -197,6 +206,13 @@ abstract final class McuCodec {
         ringStrip,
         midi2 ? event.umpWord1! >>> 25 : event.data2,
       );
+    }
+    if (status == 0xD0 && event.channel == 0) {
+      final raw = midi2 ? event.umpWord1! >>> 25 : event.data1;
+      final strip = raw >>> 4;
+      if (strip < trackCount) {
+        return McuMeterFeedback(strip, raw & 0x0F);
+      }
     }
     return null;
   }

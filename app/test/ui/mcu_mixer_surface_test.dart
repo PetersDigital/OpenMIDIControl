@@ -548,4 +548,82 @@ void main() {
     expect(find.text('Kick'), findsNothing);
     expect(find.text('CH 1'), findsOneWidget);
   });
+
+  testWidgets('MCU Channel Pressure updates meter and latches overload', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(384, 832);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({});
+    const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
+    const eventsChannel = EventChannel(
+      'com.petersdigital.openmidicontrol/midi_events',
+    );
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    late MockStreamHandlerEventSink native;
+    messenger.setMockStreamHandler(
+      eventsChannel,
+      MockStreamHandler.inline(
+        onListen: (_, sink) {
+          native = sink;
+        },
+      ),
+    );
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getMcuRouteGeneration') return 42;
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockStreamHandler(eventsChannel, null);
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+
+    final midi = MidiService(useBackgroundWorker: false);
+    addTearDown(midi.dispose);
+    final container = ProviderContainer.test(
+      overrides: [midiServiceProvider.overrideWithValue(midi)],
+    );
+    container
+        .read(layoutStateProvider.notifier)
+        .addPageFromTemplate(
+          FactoryPageTemplates.byId(PageTemplateId.mcuMixer8Track),
+        );
+    await midi.setMcuMode(true);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: Scaffold(body: PerformanceZone(isMobile: true)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.bySemanticsLabel('Meter overload'), findsNothing);
+
+    // Strip 3 (index 2): level 10 -> overload -> lower level 2 (still latched) -> clear
+    native.success(Int64List.fromList([-2, 42, 1, 0x20D02A00, 0, 1]));
+    await tester.pump();
+    await tester.pump();
+    expect(find.bySemanticsLabel('Meter overload'), findsNothing);
+
+    native.success(Int64List.fromList([-2, 42, 1, 0x20D02E00, 0, 2]));
+    await tester.pump();
+    await tester.pump();
+    expect(find.bySemanticsLabel('Meter overload'), findsOneWidget);
+
+    native.success(Int64List.fromList([-2, 42, 1, 0x20D02200, 0, 3]));
+    await tester.pump();
+    await tester.pump();
+    expect(find.bySemanticsLabel('Meter overload'), findsOneWidget);
+
+    native.success(Int64List.fromList([-2, 42, 1, 0x20D02F00, 0, 4]));
+    await tester.pump();
+    await tester.pump();
+    expect(find.bySemanticsLabel('Meter overload'), findsNothing);
+  });
 }

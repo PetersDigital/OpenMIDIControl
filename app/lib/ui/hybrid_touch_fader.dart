@@ -15,6 +15,7 @@ import 'midi_action_dispatcher.dart';
 import 'performance_ticker_mixin.dart';
 import 'widgets/control_config_modal.dart';
 import 'widgets/config_gesture_wrapper.dart';
+import 'widgets/mcu_meter_bar.dart';
 import 'layout_state.dart';
 import '../core/models/layout_models.dart';
 import '../core/models/action_payload.dart';
@@ -548,6 +549,11 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
           final bool isCompact = constraints.maxWidth < 80;
           final double horizontalInset = isCompact ? 3.0 : 16.0;
           final double displayPad = isCompact ? 4.0 : 12.0;
+          final double meterTop =
+              16.0 +
+              (_style.showNumericReadout ? (isCompact ? 36.0 : 70.0) : 0.0) +
+              (_style.showLabel ? 44.0 : 0.0) +
+              4.0;
 
           return Listener(
             onPointerDown: !canPerform
@@ -602,6 +608,16 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
                         child: activeTrack,
                       ),
                     ),
+                    if (_mcuFaderStrip != null && _mcuFaderStrip! < 8)
+                      Positioned(
+                        top: meterTop,
+                        bottom: 6,
+                        right: 2,
+                        width: 4,
+                        child: IgnorePointer(
+                          child: McuMeterBar(strip: _mcuFaderStrip!),
+                        ),
+                      ),
 
                     // Full-width TM1637 Display pinned at top with visible gap
                     Positioned(

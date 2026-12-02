@@ -21,6 +21,7 @@ import '../core/protocol/ump/ump_endpoint_session.dart';
 import '../core/protocol/surface_detector.dart';
 import '../core/protocol/mcu/mcu_codec.dart';
 import '../core/protocol/mcu/mcu_lcd_state.dart';
+import '../core/protocol/mcu/mcu_meter_state.dart';
 import '../core/protocol/mcu/mcu_protocol_node.dart';
 import '../core/router/midi_router.dart';
 import '../core/router/nodes/native_transport_sink_node.dart';
@@ -284,6 +285,7 @@ class MidiService {
   final _mcuTimeDigits = <int, int>{};
   final _mcuVPotRings = <int, McuVPotRingFeedback>{};
   final _mcuLcd = McuLcdBuffer();
+  final _mcuMeters = McuMeterBuffer();
   final _heldMcuGestures = <McuActionPayload, _HeldMcuGesture>{};
   McuProtocolNode? _mcuProtocol;
   int _mcuSessionRequest = 0;
@@ -325,6 +327,8 @@ class MidiService {
   int? mcuTimeDigit(int digit) => _mcuTimeDigits[digit];
   McuVPotRingFeedback? mcuVPotRing(int strip) => _mcuVPotRings[strip];
   McuLcdStrip? mcuLcdStrip(int strip) => _mcuLcd.strip(strip);
+  McuMeterState? mcuMeterState(int strip) => _mcuMeters.strip(strip);
+  int get currentStopwatchMs => _stopwatch.elapsedMilliseconds;
 
   late final StreamController<Map<String, dynamic>> _uiStateController;
   Stream<Map<String, dynamic>> get uiStateUpdates => _uiStateController.stream;
@@ -618,6 +622,16 @@ class MidiService {
             _mcuTimeDigits[digit] = value;
           case McuVPotRingFeedback(:final strip):
             _mcuVPotRings[strip] = feedback;
+          case McuMeterFeedback(:final strip, :final code):
+            final updated = _mcuMeters.apply(
+              strip,
+              code,
+              _stopwatch.elapsedMilliseconds,
+            );
+            if (updated != null) {
+              _mcuFeedback.add(McuMeterFeedback(strip, code, state: updated));
+            }
+            return;
           case McuLcdFeedback():
             break;
         }
@@ -899,6 +913,7 @@ class MidiService {
     _mcuTimeDigits.clear();
     _mcuVPotRings.clear();
     _mcuLcd.clear();
+    _mcuMeters.clear();
     if (hadRoute) _mcuRouteChanges.add(false);
   }
 

@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/lifecycle/app_lifecycle_manager.dart';
 import '../core/protocol/mcu/mcu_codec.dart';
 import '../core/protocol/mcu/mcu_lcd_state.dart';
+import '../core/protocol/mcu/mcu_meter_state.dart';
 import 'midi_service.dart';
 
 enum MidiProtocolMode { generic, mcu, auto }
@@ -170,6 +171,22 @@ final mcuLcdStripProvider = StreamProvider.autoDispose
         },
       );
     });
+
+final mcuMeterProvider = StreamProvider.autoDispose.family<McuMeterState?, int>(
+  (ref, strip) {
+    final service = ref.watch(midiServiceProvider);
+    return _mcuValueStream(
+      service,
+      initial: () => service.mcuMeterState(strip),
+      readFeedback: (event) => switch (event) {
+        McuMeterFeedback(strip: final track, :final state)
+            when track == strip =>
+          state,
+        _ => null,
+      },
+    );
+  },
+);
 
 Stream<T?> _mcuValueStream<T>(
   MidiService service, {
