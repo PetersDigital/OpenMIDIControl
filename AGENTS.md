@@ -1,6 +1,6 @@
 # AGENTS.md
 
-OpenMIDIControl is a performance-first, multi-touch MIDI control surface built with Flutter/Dart (UI) and Kotlin (native Android MIDI layer). Current development branch (`dev`): **v0.5.2 – MCU Displays, Metering & Bank Feedback** implemented (next focus: **v0.6.0 – Wireless MIDI Transports**). See [IMPLEMENTATION.md](IMPLEMENTATION.md) for the full roadmap and [ARCHITECTURE.md](ARCHITECTURE.md) for system design.
+OpenMIDIControl is a performance-first, multi-touch MIDI control surface built with Flutter/Dart (UI) and Kotlin (native Android MIDI layer). Current development branch (`dev`): **v0.5.2 – MCU Displays, Metering & Bank Feedback** implemented (next focus: **v0.6.0 – Wireless MIDI Transports**). See [IMPLEMENTATION.md](IMPLEMENTATION.md) for the full roadmap, [ARCHITECTURE.md](ARCHITECTURE.md) for system design, and [docs/AGENT_HANDOFF.md](docs/AGENT_HANDOFF.md) for new-session onboarding and HITL bench setup.
 
 ## Project Structure
 
@@ -129,6 +129,8 @@ flutter test
   - Refer to [IMPLEMENTATION.md](IMPLEMENTATION.md) for planned future versions and their scope when deciding the next version number.
 - **Commits:** Conventional Commits — `feat(scope): description`, `fix(scope): description`.
   - Multiple scopes: use forward slashes — `feat(ui/midi): …`. **No hyphens between scopes.**
+  - Commit descriptions must use hyphenated bullet lines (`- ...`), keeping each line `<= 90` characters.
+  - Never use `--no-gpg-sign`; wait for the user to enter their GPG passphrase and confirm before committing.
   - **Enforced via Commitlint + Husky**: Invalid commit messages will be rejected automatically.
   - Setup: Run `npm install` after cloning to install git hooks.
   - **Recommended**: Use `python scripts/commit.py` for interactive commit creation with validation.
