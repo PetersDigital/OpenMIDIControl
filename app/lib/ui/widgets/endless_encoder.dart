@@ -226,7 +226,8 @@ class _EndlessEncoderWidgetState extends ConsumerState<EndlessEncoderWidget>
   Widget build(BuildContext context) {
     final vPot = _vPot;
     final vPotRing = vPot != null
-        ? ref.watch(mcuVPotRingProvider(vPot.strip!)).value
+        ? (ref.watch(mcuVPotRingProvider(vPot.strip!)).value ??
+              ref.read(midiServiceProvider).mcuVPotRing(vPot.strip!))
         : null;
     final monitorLit = vPot != null && widget.enableVPotPush && _vPotPushActive;
     final canPerform =

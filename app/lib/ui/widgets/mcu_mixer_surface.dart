@@ -78,9 +78,190 @@ class McuMixerSurface extends ConsumerStatefulWidget {
 
 class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
   int _subBank = 0;
+  bool _followLocked = false;
+  int _activeFaderTouches = 0;
+  int _touchResetEpoch = 0;
+  int _pendingBankStep = 0;
+  List<String> _pendingBeforeLabels = const [];
+  StreamSubscription<McuFeedback>? _feedbackSub;
+  Timer? _followDebounceTimer;
+  Timer? _pendingStepTimer;
+  Timer? _lcdSettleTimer;
+  Set<String> _pendingForwardOverlap = const {};
 
-  void _toggleSubBank() {
-    setState(() => _subBank = _subBank == 0 ? 1 : 0);
+  @override
+  void initState() {
+    super.initState();
+    _feedbackSub = ref
+        .read(midiServiceProvider)
+        .mcuFeedback
+        .listen(_handleMcuFeedback);
+  }
+
+  @override
+  void dispose() {
+    _feedbackSub?.cancel();
+    _followDebounceTimer?.cancel();
+    _pendingStepTimer?.cancel();
+    _lcdSettleTimer?.cancel();
+    super.dispose();
+  }
+
+  void _handleMcuFeedback(McuFeedback event) {
+    if (!mounted || !widget.isActive) return;
+
+    if (event is McuLcdFeedback) {
+      if (_pendingBankStep != 0) {
+        _lcdSettleTimer?.cancel();
+        _lcdSettleTimer = Timer(const Duration(milliseconds: 30), () {
+          if (!mounted || _pendingBankStep == 0) return;
+          final midi = ref.read(midiServiceProvider);
+          final step = _pendingBankStep;
+          _pendingBankStep = 0;
+          _pendingStepTimer?.cancel();
+
+          var changed = false;
+          for (var s = 0; s < 8 && s < _pendingBeforeLabels.length; s++) {
+            final nowLabel = midi.mcuLcdStrip(s)?.stripLabel ?? '';
+            if (nowLabel != _pendingBeforeLabels[s]) {
+              changed = true;
+              break;
+            }
+          }
+          if (!changed) {
+            _pendingForwardOverlap = const {};
+            return;
+          }
+
+          if (step == -1) {
+            if (_subBank != 1) setState(() => _subBank = 1);
+          } else if (step == 1) {
+            var clamped = false;
+            for (var s = 0; s < 4; s++) {
+              final label = midi.mcuLcdStrip(s)?.stripLabel ?? '';
+              if (label.isNotEmpty && _pendingForwardOverlap.contains(label)) {
+                clamped = true;
+                break;
+              }
+            }
+            _pendingForwardOverlap = const {};
+            final target = clamped ? 1 : 0;
+            if (_subBank != target) setState(() => _subBank = target);
+          }
+        });
+      }
+      return;
+    }
+
+    if (event case McuLampFeedback(
+      :final note,
+      state: McuLampState.on,
+    ) when note >= 0x18 && note <= 0x1F) {
+      if (_followLocked || _activeFaderTouches > 0) return;
+      final targetSubBank = (note - 0x18) < 4 ? 0 : 1;
+      if (targetSubBank == _subBank) return;
+      _followDebounceTimer?.cancel();
+      _followDebounceTimer = Timer(const Duration(milliseconds: 150), () {
+        if (!mounted ||
+            !widget.isActive ||
+            _followLocked ||
+            _activeFaderTouches > 0) {
+          return;
+        }
+        if (_subBank != targetSubBank) {
+          setState(() => _subBank = targetSubBank);
+        }
+      });
+    }
+  }
+
+  void _syncToSelectedStrip() {
+    if (_followLocked ||
+        _activeFaderTouches > 0 ||
+        !mounted ||
+        !widget.isActive) {
+      return;
+    }
+    final midi = ref.read(midiServiceProvider);
+    for (var s = 0; s < 8; s++) {
+      if (midi.mcuLampState(0x18 + s) == McuLampState.on) {
+        final targetSubBank = s < 4 ? 0 : 1;
+        if (targetSubBank != _subBank) {
+          setState(() => _subBank = targetSubBank);
+        }
+        return;
+      }
+    }
+  }
+
+  void _onFaderTouchChanged(bool touched) {
+    _activeFaderTouches = (_activeFaderTouches + (touched ? 1 : -1)).clamp(
+      0,
+      16,
+    );
+    if (!touched && _activeFaderTouches == 0) {
+      _syncToSelectedStrip();
+    }
+  }
+
+  void _toggleFollowLock() {
+    setState(() => _followLocked = !_followLocked);
+    if (!_followLocked) {
+      _syncToSelectedStrip();
+    }
+  }
+
+  void _stepPageForward(MidiService midi) {
+    setState(() => _touchResetEpoch++);
+    if (_subBank == 0) {
+      setState(() => _subBank = 1);
+      return;
+    }
+    _pendingBeforeLabels = [
+      for (var s = 0; s < 8; s++) midi.mcuLcdStrip(s)?.stripLabel ?? '',
+    ];
+    final overlap = <String>{};
+    for (var s = 4; s < 8; s++) {
+      final label = _pendingBeforeLabels[s];
+      if (label.isNotEmpty) overlap.add(label);
+    }
+    _pendingForwardOverlap = overlap;
+    _pendingBankStep = 1;
+    _pendingStepTimer?.cancel();
+    _pendingStepTimer = Timer(const Duration(milliseconds: 350), () {
+      _pendingBankStep = 0;
+      _pendingForwardOverlap = const {};
+    });
+    midi.navigateMcuBank(TransportAction.bankRight);
+  }
+
+  void _stepPageBackward(MidiService midi) {
+    setState(() => _touchResetEpoch++);
+    _pendingForwardOverlap = const {};
+    if (_subBank == 1) {
+      setState(() => _subBank = 0);
+      return;
+    }
+    _pendingBeforeLabels = [
+      for (var s = 0; s < 8; s++) midi.mcuLcdStrip(s)?.stripLabel ?? '',
+    ];
+    _pendingBankStep = -1;
+    _pendingStepTimer?.cancel();
+    _pendingStepTimer = Timer(const Duration(milliseconds: 350), () {
+      _pendingBankStep = 0;
+    });
+    midi.navigateMcuBank(TransportAction.bankLeft);
+  }
+
+  void _onBankJumpStart() {
+    _pendingBankStep = 0;
+    _pendingForwardOverlap = const {};
+    _pendingStepTimer?.cancel();
+    _lcdSettleTimer?.cancel();
+    setState(() {
+      _touchResetEpoch++;
+      if (_subBank != 0) _subBank = 0;
+    });
   }
 
   @override
@@ -97,9 +278,14 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
           children: [
             _McuBankBar(
               isCompact: isCompact,
-              subBank: _subBank,
+              followLocked: _followLocked,
               enabled: widget.isActive && mcuRouteActive,
-              onToggleSubBank: _toggleSubBank,
+              onToggleFollowLock: _toggleFollowLock,
+              onPageForward: () =>
+                  _stepPageForward(ref.read(midiServiceProvider)),
+              onPageBackward: () =>
+                  _stepPageBackward(ref.read(midiServiceProvider)),
+              onBankJumpStart: _onBankJumpStart,
             ),
             Expanded(
               child: Container(
@@ -113,12 +299,16 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
                           key: ValueKey('mcu_strip_$strip'),
                           strip: strip,
                           isActive: widget.isActive,
+                          touchResetEpoch: _touchResetEpoch,
+                          onTouchChanged: _onFaderTouchChanged,
                         ),
                       ),
                     Expanded(
                       child: _McuMasterStrip(
                         key: const ValueKey('mcu_strip_master'),
                         isActive: widget.isActive,
+                        touchResetEpoch: _touchResetEpoch,
+                        onTouchChanged: _onFaderTouchChanged,
                       ),
                     ),
                   ],
@@ -132,25 +322,27 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
   }
 }
 
-class _McuBankBar extends ConsumerWidget {
+class _McuBankBar extends StatelessWidget {
   const _McuBankBar({
     required this.isCompact,
-    required this.subBank,
+    required this.followLocked,
     required this.enabled,
-    required this.onToggleSubBank,
+    required this.onToggleFollowLock,
+    required this.onPageForward,
+    required this.onPageBackward,
+    required this.onBankJumpStart,
   });
 
   final bool isCompact;
-  final int subBank;
+  final bool followLocked;
   final bool enabled;
-  final VoidCallback onToggleSubBank;
+  final VoidCallback onToggleFollowLock;
+  final VoidCallback onPageForward;
+  final VoidCallback onPageBackward;
+  final VoidCallback onBankJumpStart;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final subLabel = isCompact
-        ? (subBank == 0 ? 'CH 1–4' : 'CH 5–8')
-        : 'CH 1–8';
-
+  Widget build(BuildContext context) {
     return Container(
       height: 44,
       decoration: BoxDecoration(
@@ -168,66 +360,130 @@ class _McuBankBar extends ConsumerWidget {
               secondary: 'BANK',
               action: TransportAction.bankLeft,
               enabled: enabled,
+              onPressStart: onBankJumpStart,
             ),
           ),
-          Expanded(
-            child: GestureDetector(
-              onTap: isCompact ? onToggleSubBank : null,
-              behavior: HitTestBehavior.opaque,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    subLabel,
-                    maxLines: 1,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      fontFeatures: [FontFeature.tabularFigures()],
-                      color: _McuColors.controlBlue,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  if (isCompact)
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Container(
-                          width: 16,
-                          height: 3,
-                          color: subBank == 0
-                              ? _McuColors.controlBlue
-                              : const Color(0xFF383E4A),
-                        ),
-                        const SizedBox(width: 4),
-                        Container(
-                          width: 16,
-                          height: 3,
-                          color: subBank == 1
-                              ? _McuColors.controlBlue
-                              : const Color(0xFF383E4A),
-                        ),
-                      ],
-                    )
-                  else
-                    Container(
-                      width: 36,
-                      height: 3,
-                      color: _McuColors.controlBlue,
-                    ),
-                ],
+          if (isCompact)
+            Expanded(
+              child: _PageStepButton(
+                primary: '–4',
+                secondary: 'PAGE',
+                enabled: enabled,
+                onTap: onPageBackward,
               ),
             ),
-          ),
+          if (isCompact)
+            Expanded(
+              child: _PageStepButton(
+                primary: '+4',
+                secondary: 'PAGE',
+                enabled: enabled,
+                onTap: onPageForward,
+              ),
+            ),
           Expanded(
             child: _BankActionButton(
               primary: '+8',
               secondary: 'BANK',
               action: TransportAction.bankRight,
               enabled: enabled,
+              onPressStart: onBankJumpStart,
             ),
           ),
+          if (isCompact)
+            SizedBox(
+              width: 52,
+              child: Semantics(
+                container: true,
+                label: followLocked
+                    ? 'Auto-follow locked'
+                    : 'Auto-follow unlocked',
+                child: GestureDetector(
+                  onTap: onToggleFollowLock,
+                  behavior: HitTestBehavior.opaque,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        followLocked ? Icons.lock : Icons.lock_open,
+                        size: 14,
+                        color: followLocked
+                            ? _McuColors.secondaryFg
+                            : _McuColors.controlBlue,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        followLocked ? 'LOCKED' : 'FOLLOW',
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 8.5,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.8,
+                          color: followLocked
+                              ? _McuColors.secondaryFg
+                              : _McuColors.controlBlue,
+                          height: 1.0,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
         ],
+      ),
+    );
+  }
+}
+
+class _PageStepButton extends StatelessWidget {
+  const _PageStepButton({
+    required this.primary,
+    required this.secondary,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final String primary;
+  final String secondary;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: enabled ? onTap : null,
+      behavior: HitTestBehavior.opaque,
+      child: Opacity(
+        opacity: enabled ? 1.0 : 0.4,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              primary,
+              maxLines: 1,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                fontFeatures: [FontFeature.tabularFigures()],
+                color: _McuColors.controlBlue,
+                height: 1.1,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              secondary,
+              maxLines: 1,
+              style: const TextStyle(
+                fontSize: 9,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 1.2,
+                color: _McuColors.secondaryFg,
+                height: 1.0,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -239,12 +495,14 @@ class _BankActionButton extends ConsumerStatefulWidget {
     required this.secondary,
     required this.action,
     required this.enabled,
+    this.onPressStart,
   });
 
   final String primary;
   final String secondary;
   final TransportAction action;
   final bool enabled;
+  final VoidCallback? onPressStart;
 
   @override
   ConsumerState<_BankActionButton> createState() => _BankActionButtonState();
@@ -284,6 +542,7 @@ class _BankActionButtonState extends ConsumerState<_BankActionButton> {
       onPointerDown: (event) {
         if (!widget.enabled || _activePointer != null) return;
         _activePointer = event.pointer;
+        widget.onPressStart?.call();
         _pressed = ref
             .read(midiServiceProvider)
             .beginMcuBankNavigation(widget.action);
@@ -337,10 +596,14 @@ class _McuTrackStrip extends ConsumerStatefulWidget {
     super.key,
     required this.strip,
     required this.isActive,
+    required this.touchResetEpoch,
+    required this.onTouchChanged,
   });
 
   final int strip;
   final bool isActive;
+  final int touchResetEpoch;
+  final ValueChanged<bool> onTouchChanged;
 
   @override
   ConsumerState<_McuTrackStrip> createState() => _McuTrackStripState();
@@ -349,9 +612,9 @@ class _McuTrackStrip extends ConsumerStatefulWidget {
 class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
   final ValueNotifier<int?> _liveFaderRaw = ValueNotifier<int?>(null);
   final ValueNotifier<bool> _faderTouched = ValueNotifier<bool>(false);
+  final ValueNotifier<int> _liveMeterLevel = ValueNotifier<int>(0);
+  final ValueNotifier<bool> _peakAlert = ValueNotifier<bool>(false);
   bool _monitorActive = false;
-  bool _peakAlert = false;
-  int _liveMeterLevel = 0;
   Timer? _peakTimer;
   Timer? _meterIdleTimer;
 
@@ -361,13 +624,17 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
     _meterIdleTimer?.cancel();
     _liveFaderRaw.dispose();
     _faderTouched.dispose();
+    _liveMeterLevel.dispose();
+    _peakAlert.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final strip = widget.strip;
-    final lcd = ref.watch(mcuLcdStripProvider(strip)).value;
+    final lcd =
+        ref.watch(mcuLcdStripProvider(strip)).value ??
+        ref.read(midiServiceProvider).mcuLcdStrip(strip);
     final trackName = (lcd != null && lcd.stripLabel.isNotEmpty)
         ? lcd.stripLabel
         : 'CH ${strip + 1}';
@@ -404,27 +671,21 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
       if (next.value == false) {
         _peakTimer?.cancel();
         _meterIdleTimer?.cancel();
-        if (_monitorActive || _peakAlert || _liveMeterLevel != 0) {
-          setState(() {
-            _monitorActive = false;
-            _peakAlert = false;
-            _liveMeterLevel = 0;
-          });
+        _peakAlert.value = false;
+        _liveMeterLevel.value = 0;
+        if (_monitorActive) {
+          setState(() => _monitorActive = false);
         }
       }
     });
     ref.listen(mcuMeterProvider(strip), (_, next) {
       final meter = next.value;
       final level = meter?.level ?? 0;
-      if (level != _liveMeterLevel && mounted) {
-        setState(() => _liveMeterLevel = level);
-      }
+      _liveMeterLevel.value = level;
       _meterIdleTimer?.cancel();
       if (level > 0) {
         _meterIdleTimer = Timer(const Duration(milliseconds: 350), () {
-          if (mounted && _liveMeterLevel != 0) {
-            setState(() => _liveMeterLevel = 0);
-          }
+          if (mounted) _liveMeterLevel.value = 0;
         });
       }
       if (meter != null &&
@@ -432,11 +693,9 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
               meter.aboveRange ||
               meter.level >= McuMeterState.maxLevel)) {
         _peakTimer?.cancel();
-        if (!_peakAlert) {
-          setState(() => _peakAlert = true);
-        }
+        _peakAlert.value = true;
         _peakTimer = Timer(const Duration(milliseconds: 2500), () {
-          if (mounted) setState(() => _peakAlert = false);
+          if (mounted) _peakAlert.value = false;
         });
       }
     });
@@ -626,8 +885,8 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
           _McuDbReadout(
             rawListenable: _liveFaderRaw,
             touchedListenable: _faderTouched,
-            meterLevel: _liveMeterLevel,
-            isPeakAlert: _peakAlert,
+            meterLevelListenable: _liveMeterLevel,
+            peakAlertListenable: _peakAlert,
           ),
 
           // 5. Flat Unified Fader (line only) + Embedded Audio Meter
@@ -649,8 +908,10 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
                     child: McuLineFader(
                       strip: strip,
                       isActive: widget.isActive,
+                      touchResetEpoch: widget.touchResetEpoch,
                       rawValueNotifier: _liveFaderRaw,
                       isTouchedNotifier: _faderTouched,
+                      onTouchChanged: widget.onTouchChanged,
                     ),
                   ),
                 ],
@@ -664,9 +925,16 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
 }
 
 class _McuMasterStrip extends StatefulWidget {
-  const _McuMasterStrip({super.key, required this.isActive});
+  const _McuMasterStrip({
+    super.key,
+    required this.isActive,
+    required this.touchResetEpoch,
+    required this.onTouchChanged,
+  });
 
   final bool isActive;
+  final int touchResetEpoch;
+  final ValueChanged<bool> onTouchChanged;
 
   @override
   State<_McuMasterStrip> createState() => _McuMasterStripState();
@@ -685,86 +953,80 @@ class _McuMasterStripState extends State<_McuMasterStrip> {
 
   @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
-      position: DecorationPosition.foreground,
-      decoration: BoxDecoration(
-        border: Border(
-          right: BorderSide(color: Colors.white.withValues(alpha: 0.10)),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Container(
-            height: 44,
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            color: _McuColors.headerBg,
-            alignment: Alignment.center,
-            child: const Text(
-              'MASTER',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w400,
-                color: _McuColors.neutralFg,
-                height: 1.1,
-              ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          height: 44,
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          color: _McuColors.headerBg,
+          alignment: Alignment.center,
+          child: const Text(
+            'MASTER',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w400,
+              color: _McuColors.neutralFg,
+              height: 1.1,
             ),
           ),
-          Container(
-            height: 128,
-            color: _McuColors.panBg,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                CustomPaint(
-                  size: const Size(28, 28),
-                  painter: _StereoOutIconPainter(),
+        ),
+        Container(
+          height: 128,
+          color: _McuColors.panBg,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              CustomPaint(
+                size: const Size(28, 28),
+                painter: _StereoOutIconPainter(),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'STEREO OUT',
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.8,
+                  color: _McuColors.secondaryFg,
                 ),
-                const SizedBox(height: 8),
-                const Text(
-                  'STEREO OUT',
-                  maxLines: 1,
-                  style: TextStyle(
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.8,
-                    color: _McuColors.secondaryFg,
+              ),
+            ],
+          ),
+        ),
+        _McuDbReadout(
+          rawListenable: _liveMasterRaw,
+          touchedListenable: _masterTouched,
+        ),
+        Expanded(
+          child: Container(
+            decoration: BoxDecoration(
+              color: _McuColors.wellBg,
+              border: Border(
+                top: BorderSide(color: Colors.white.withValues(alpha: 0.10)),
+              ),
+            ),
+            child: Stack(
+              children: [
+                const Positioned.fill(child: _UnityHairline()),
+                Positioned.fill(
+                  child: McuLineFader(
+                    strip: 8,
+                    isActive: widget.isActive,
+                    touchResetEpoch: widget.touchResetEpoch,
+                    rawValueNotifier: _liveMasterRaw,
+                    isTouchedNotifier: _masterTouched,
+                    onTouchChanged: widget.onTouchChanged,
                   ),
                 ),
               ],
             ),
           ),
-          _McuDbReadout(
-            rawListenable: _liveMasterRaw,
-            touchedListenable: _masterTouched,
-          ),
-          Expanded(
-            child: Container(
-              decoration: BoxDecoration(
-                color: _McuColors.wellBg,
-                border: Border(
-                  top: BorderSide(color: Colors.white.withValues(alpha: 0.10)),
-                ),
-              ),
-              child: Stack(
-                children: [
-                  const Positioned.fill(child: _UnityHairline()),
-                  Positioned.fill(
-                    child: McuLineFader(
-                      strip: 8,
-                      isActive: widget.isActive,
-                      rawValueNotifier: _liveMasterRaw,
-                      isTouchedNotifier: _masterTouched,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
@@ -803,70 +1065,77 @@ class _McuDbReadout extends StatelessWidget {
   const _McuDbReadout({
     required this.rawListenable,
     required this.touchedListenable,
-    this.meterLevel = 0,
-    this.isPeakAlert = false,
+    this.meterLevelListenable,
+    this.peakAlertListenable,
   });
 
   final ValueListenable<int?> rawListenable;
   final ValueListenable<bool> touchedListenable;
-  final int meterLevel;
-  final bool isPeakAlert;
+  final ValueListenable<int>? meterLevelListenable;
+  final ValueListenable<bool>? peakAlertListenable;
 
   @override
   Widget build(BuildContext context) {
+    final merged = Listenable.merge([
+      rawListenable,
+      touchedListenable,
+      ?meterLevelListenable,
+      ?peakAlertListenable,
+    ]);
     return Container(
       height: 36,
       color: _McuColors.dbBg,
       padding: const EdgeInsets.symmetric(horizontal: 2),
       alignment: Alignment.center,
-      child: ValueListenableBuilder<bool>(
-        valueListenable: touchedListenable,
-        builder: (context, touched, _) {
-          return ValueListenableBuilder<int?>(
-            valueListenable: rawListenable,
-            builder: (context, raw, _) {
-              final String text;
-              final Color targetColor;
-              final Duration duration;
-              if (touched) {
-                text = raw == null
-                    ? '—'
-                    : ControlValueFormatter.formatMcuDb(raw / 16383.0);
-                targetColor = _McuColors.controlBlue;
-                duration = Duration.zero;
-              } else if (isPeakAlert) {
-                text = ControlValueFormatter.formatMcuMeterDb(
-                  meterLevel,
-                  overload: true,
-                );
-                targetColor = _McuColors.recordRed;
-                duration = Duration.zero;
-              } else if (meterLevel > 0) {
-                text = ControlValueFormatter.formatMcuMeterDb(meterLevel);
-                targetColor = _McuColors.neutralFg;
-                duration = const Duration(milliseconds: 500);
-              } else {
-                text = raw == null
-                    ? '—'
-                    : ControlValueFormatter.formatMcuDb(raw / 16383.0);
-                targetColor = _McuColors.neutralFg;
-                duration = const Duration(milliseconds: 500);
-              }
-              return FittedBox(
-                fit: BoxFit.scaleDown,
-                child: AnimatedDefaultTextStyle(
-                  duration: duration,
-                  curve: Curves.easeOut,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                    color: targetColor,
-                  ),
-                  child: Text(text, maxLines: 1),
-                ),
-              );
-            },
+      child: ListenableBuilder(
+        listenable: merged,
+        builder: (context, _) {
+          final touched = touchedListenable.value;
+          final raw = rawListenable.value;
+          final meterLevel = meterLevelListenable?.value ?? 0;
+          final isPeakAlert = peakAlertListenable?.value ?? false;
+
+          final String text;
+          final Color targetColor;
+          final Duration duration;
+          if (touched) {
+            text = raw == null
+                ? '—'
+                : ControlValueFormatter.formatMcuDb(raw / 16383.0);
+            targetColor = _McuColors.controlBlue;
+            duration = Duration.zero;
+          } else if (isPeakAlert) {
+            text = ControlValueFormatter.formatMcuMeterDb(
+              meterLevel,
+              overload: true,
+            );
+            targetColor = _McuColors.recordRed;
+            duration = Duration.zero;
+          } else if (meterLevel > 0) {
+            text = ControlValueFormatter.formatMcuMeterDb(meterLevel);
+            targetColor = _McuColors.neutralFg;
+            duration = const Duration(milliseconds: 500);
+          } else {
+            text = raw == null
+                ? '—'
+                : ControlValueFormatter.formatMcuDb(raw / 16383.0);
+            targetColor = _McuColors.neutralFg;
+            duration = const Duration(milliseconds: 500);
+          }
+
+          return FittedBox(
+            fit: BoxFit.scaleDown,
+            child: AnimatedDefaultTextStyle(
+              duration: duration,
+              curve: Curves.easeOut,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                fontFeatures: const [FontFeature.tabularFigures()],
+                color: targetColor,
+              ),
+              child: Text(text, maxLines: 1),
+            ),
           );
         },
       ),
@@ -1006,14 +1275,18 @@ class McuLineFader extends ConsumerStatefulWidget {
     super.key,
     required this.strip,
     required this.isActive,
+    this.touchResetEpoch = 0,
     required this.rawValueNotifier,
     this.isTouchedNotifier,
+    this.onTouchChanged,
   });
 
   final int strip;
   final bool isActive;
+  final int touchResetEpoch;
   final ValueNotifier<int?> rawValueNotifier;
   final ValueNotifier<bool>? isTouchedNotifier;
+  final ValueChanged<bool>? onTouchChanged;
 
   @override
   ConsumerState<McuLineFader> createState() => _McuLineFaderState();
@@ -1022,9 +1295,11 @@ class McuLineFader extends ConsumerStatefulWidget {
 class _McuLineFaderState extends ConsumerState<McuLineFader>
     with TickerProviderStateMixin, PerformanceTickerMixin {
   final _midiAction = MidiActionDispatcher();
+  final ValueNotifier<double?> _normalizedNotifier = ValueNotifier<double?>(
+    null,
+  );
   late final Stopwatch _midiThrottleStopwatch;
   int? _activePointerId;
-  double? _normalized;
 
   McuActionPayload get _payload => McuActionPayload.fader(widget.strip);
 
@@ -1035,7 +1310,7 @@ class _McuLineFaderState extends ConsumerState<McuLineFader>
     _midiThrottleStopwatch = Stopwatch()..start();
     final initial = ref.read(midiServiceProvider).mcuFaderValue(widget.strip);
     if (initial != null) {
-      _normalized = (initial / 16383).clamp(0.0, 1.0);
+      _normalizedNotifier.value = (initial / 16383).clamp(0.0, 1.0);
       widget.rawValueNotifier.value = initial;
     }
   }
@@ -1043,13 +1318,16 @@ class _McuLineFaderState extends ConsumerState<McuLineFader>
   @override
   void didUpdateWidget(covariant McuLineFader oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.isActive && !widget.isActive) {
+    if ((oldWidget.isActive && !widget.isActive) ||
+        oldWidget.touchResetEpoch != widget.touchResetEpoch) {
       _endTouch(sendFinal: false);
     }
     if (oldWidget.strip != widget.strip) {
       _endTouch(sendFinal: false);
       final current = ref.read(midiServiceProvider).mcuFaderValue(widget.strip);
-      _normalized = current == null ? null : (current / 16383).clamp(0.0, 1.0);
+      _normalizedNotifier.value = current == null
+          ? null
+          : (current / 16383).clamp(0.0, 1.0);
       widget.rawValueNotifier.value = current;
     }
   }
@@ -1062,21 +1340,26 @@ class _McuLineFaderState extends ConsumerState<McuLineFader>
     }
     final latest = ref.read(midiServiceProvider).mcuFaderValue(widget.strip);
     if (!mounted) return;
-    setState(() {
-      _normalized = latest == null ? null : (latest / 16383).clamp(0.0, 1.0);
-    });
+    _normalizedNotifier.value = latest == null
+        ? null
+        : (latest / 16383).clamp(0.0, 1.0);
     widget.rawValueNotifier.value = latest;
   }
 
   @override
   void dispose() {
     _endTouch(sendFinal: false);
+    _normalizedNotifier.dispose();
     disposePerformanceMixin();
     super.dispose();
   }
 
   void _endTouch({required bool sendFinal}) {
+    final wasTouched = _activePointerId != null;
     _activePointerId = null;
+    if (wasTouched) {
+      widget.onTouchChanged?.call(false);
+    }
     final touchedNotifier = widget.isTouchedNotifier;
     if (touchedNotifier != null && touchedNotifier.value) {
       if (SchedulerBinding.instance.schedulerPhase ==
@@ -1089,20 +1372,18 @@ class _McuLineFaderState extends ConsumerState<McuLineFader>
       }
     }
     if (!_midiAction.holdsMcuFader) return;
-    _midiAction.end(mcuPosition: sendFinal ? _normalized : null);
+    _midiAction.end(mcuPosition: sendFinal ? _normalizedNotifier.value : null);
   }
 
   double _normalizeY(double localY, double height) {
-    if (height <= 0) return _normalized ?? 0.0;
+    if (height <= 0) return _normalizedNotifier.value ?? 0.0;
     return (1.0 - (localY / height)).clamp(0.0, 1.0);
   }
 
   void _updateFromPointer(double localY, double height, {required bool force}) {
     final norm = _normalizeY(localY, height);
     final raw = (norm * 16383).round().clamp(0, 16383);
-    if (_normalized != norm) {
-      setState(() => _normalized = norm);
-    }
+    _normalizedNotifier.value = norm;
     widget.rawValueNotifier.value = raw;
     if (force || _midiThrottleStopwatch.elapsedMilliseconds >= 8) {
       _midiThrottleStopwatch.reset();
@@ -1122,10 +1403,9 @@ class _McuLineFaderState extends ConsumerState<McuLineFader>
       if (_activePointerId != null) return;
       if (next is AsyncData<int?>) {
         final raw = next.value;
-        final nextNorm = raw == null ? null : (raw / 16383).clamp(0.0, 1.0);
-        if (_normalized != nextNorm && mounted) {
-          setState(() => _normalized = nextNorm);
-        }
+        _normalizedNotifier.value = raw == null
+            ? null
+            : (raw / 16383).clamp(0.0, 1.0);
         widget.rawValueNotifier.value = raw;
       }
     });
@@ -1133,9 +1413,7 @@ class _McuLineFaderState extends ConsumerState<McuLineFader>
     ref.listen<AsyncValue<bool>>(mcuRouteActiveProvider, (_, next) {
       if (next.value == false) {
         _endTouch(sendFinal: false);
-        if (mounted && _normalized != null) {
-          setState(() => _normalized = null);
-        }
+        _normalizedNotifier.value = null;
         widget.rawValueNotifier.value = null;
       }
     });
@@ -1145,10 +1423,6 @@ class _McuLineFaderState extends ConsumerState<McuLineFader>
     return LayoutBuilder(
       builder: (context, constraints) {
         final height = constraints.maxHeight;
-        final norm = _normalized;
-        final lineBottom = norm == null
-            ? null
-            : (norm * (height - 2.0).clamp(0.0, height));
 
         return Listener(
           behavior: HitTestBehavior.opaque,
@@ -1160,38 +1434,63 @@ class _McuLineFaderState extends ConsumerState<McuLineFader>
             }
             _activePointerId = event.pointer;
             widget.isTouchedNotifier?.value = true;
+            widget.onTouchChanged?.call(true);
             final norm = _normalizeY(event.localPosition.dy, height);
             _midiAction.begin(ref.read(midiServiceProvider), _payload, norm);
             _updateFromPointer(event.localPosition.dy, height, force: true);
           },
           onPointerMove: (event) {
-            if (_activePointerId != event.pointer) return;
+            if (!widget.isActive ||
+                _activePointerId != event.pointer ||
+                !_midiAction.holdsMcuFader) {
+              if (_activePointerId == event.pointer) {
+                _endTouch(sendFinal: false);
+              }
+              return;
+            }
             _updateFromPointer(event.localPosition.dy, height, force: false);
           },
           onPointerUp: (event) {
             if (_activePointerId != event.pointer) return;
-            _normalized = _normalizeY(event.localPosition.dy, height);
-            widget.rawValueNotifier.value = (_normalized! * 16383)
-                .round()
-                .clamp(0, 16383);
+            if (!widget.isActive || !_midiAction.holdsMcuFader) {
+              _endTouch(sendFinal: false);
+              return;
+            }
+            final norm = _normalizeY(event.localPosition.dy, height);
+            _normalizedNotifier.value = norm;
+            widget.rawValueNotifier.value = (norm * 16383).round().clamp(
+              0,
+              16383,
+            );
             _endTouch(sendFinal: true);
           },
           onPointerCancel: (event) {
             if (_activePointerId != event.pointer) return;
             _endTouch(sendFinal: false);
           },
-          child: Stack(
-            children: [
-              if (lineBottom != null)
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: lineBottom,
-                  child: IgnorePointer(
-                    child: Container(height: 2, color: _McuColors.controlBlue),
-                  ),
-                ),
-            ],
+          child: ValueListenableBuilder<double?>(
+            valueListenable: _normalizedNotifier,
+            builder: (context, norm, _) {
+              final lineBottom = norm == null
+                  ? null
+                  : (norm * (height - 2.0).clamp(0.0, height));
+              return Stack(
+                children: [
+                  if (lineBottom != null)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: lineBottom,
+                      child: IgnorePointer(
+                        child: Container(
+                          height: 2,
+                          color: _McuColors.controlBlue,
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
           ),
         );
       },

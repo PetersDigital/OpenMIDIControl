@@ -742,7 +742,7 @@ void main() {
   );
 
   testWidgets(
-    'MCU bank bar toggles sub-bank CH 1–4 / CH 5–8 and sends bank/channel shifts',
+    'MCU bank bar steps ±4 pages, handles clamped end, and auto-follows Select',
     (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(384, 832);
@@ -750,9 +750,21 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       SharedPreferences.setMockInitialValues({});
       const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
+      const eventsChannel = EventChannel(
+        'com.petersdigital.openmidicontrol/midi_events',
+      );
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      late MockStreamHandlerEventSink native;
       final packets = <int>[];
+      messenger.setMockStreamHandler(
+        eventsChannel,
+        MockStreamHandler.inline(
+          onListen: (_, sink) {
+            native = sink;
+          },
+        ),
+      );
       messenger.setMockMethodCallHandler(channel, (call) async {
         if (call.method == 'getMcuRouteGeneration') return 42;
         if (call.method == 'sendMcuBatch') {
@@ -761,7 +773,10 @@ void main() {
         }
         return null;
       });
-      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      addTearDown(() {
+        messenger.setMockStreamHandler(eventsChannel, null);
+        messenger.setMockMethodCallHandler(channel, null);
+      });
 
       final midi = MidiService(useBackgroundWorker: false);
       addTearDown(midi.dispose);
@@ -785,27 +800,74 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('CH 1–4'), findsOneWidget);
+      expect(find.text('–8'), findsOneWidget);
+      expect(find.text('–4'), findsOneWidget);
+      expect(find.text('+4'), findsOneWidget);
+      expect(find.text('+8'), findsOneWidget);
+      expect(find.text('FOLLOW'), findsOneWidget);
       expect(find.text('CH 1'), findsOneWidget);
       expect(find.text('CH 5'), findsNothing);
-
-      await tester.tap(find.text('CH 1–4'));
-      await tester.pumpAndSettle();
-      expect(find.text('CH 5–8'), findsOneWidget);
-      expect(find.text('CH 5'), findsOneWidget);
-      expect(find.text('CH 1'), findsNothing);
-
-      expect(find.text('–1'), findsNothing);
-      expect(find.text('+1'), findsNothing);
       packets.clear();
 
-      await tester.tap(find.text('+8'));
-      await tester.tap(find.text('–8'));
+      // –4 on 1-4 sends bankLeft and stays on 1-4 if Cubase sends no LCD change.
+      await tester.tap(find.text('–4'));
+      await tester.pumpAndSettle();
+      expect(packets, [0x20902E7F, 0x20802E00]);
+      expect(find.text('CH 1'), findsOneWidget);
+      packets.clear();
+
+      // +4 on 1-4 flips locally to 5-8 without sending MIDI.
+      await tester.tap(find.text('+4'));
+      await tester.pumpAndSettle();
+      expect(find.text('CH 5'), findsOneWidget);
+      expect(find.text('CH 1'), findsNothing);
+      expect(packets, isEmpty);
+
+      // +4 on 5-8 sends bankRight (0x2F) and flips to 1-4 once new LCD arrives.
+      await tester.tap(find.text('+4'));
       await tester.pump();
-      expect(packets, [
-        0x20902F7F, 0x20802F00, // bankRight
-        0x20902E7F, 0x20802E00, // bankLeft
-      ]);
+      expect(packets, [0x20902F7F, 0x20802F00]);
+      native.success({
+        'type': 'sysex7',
+        'generation': 42,
+        'sequence': 1,
+        'group': 0,
+        'timestampNs': 1,
+        'payload': Uint8List.fromList([
+          0,
+          0,
+          0x66,
+          0x14,
+          0x12,
+          56,
+          ...'Track9 '.codeUnits,
+        ]),
+      });
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pumpAndSettle();
+      expect(find.text('Track9'), findsOneWidget);
+      packets.clear();
+
+      // In-bank auto-follow: Select LED on strip 4 (0x1C) switches to 5-8 after 150ms.
+      native.success(Int64List.fromList([-2, 42, 1, 0x20901C7F, 0, 1]));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(find.text('CH 5'), findsOneWidget);
+
+      // Lock auto-follow, Select LED on strip 0 (0x18) does NOT switch while locked.
+      await tester.tap(find.text('FOLLOW'));
+      await tester.pumpAndSettle();
+      expect(find.text('LOCKED'), findsOneWidget);
+      native.success(Int64List.fromList([-2, 42, 1, 0x20901C00, 0, 2]));
+      native.success(Int64List.fromList([-2, 42, 1, 0x2090187F, 0, 3]));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(find.text('CH 5'), findsOneWidget);
+
+      // Unlocking FOLLOW immediately syncs to the already-lit Select LED (strip 0).
+      await tester.tap(find.text('LOCKED'));
+      await tester.pumpAndSettle();
+      expect(find.text('Track9'), findsOneWidget);
     },
   );
 
