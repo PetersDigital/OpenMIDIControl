@@ -26,48 +26,50 @@ class McuTimecodeDisplay extends ConsumerWidget {
         ? rawTc.substring(1)
         : rawTc;
 
-    return Semantics(
-      container: true,
-      label: hasTc ? 'Timecode $tcText' : 'Timecode standby',
-      child: SizedBox(
-        width: double.infinity,
-        height: 38,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (hasAsg) ...[
+    return RepaintBoundary(
+      child: Semantics(
+        container: true,
+        label: hasTc ? 'Timecode $tcText' : 'Timecode standby',
+        child: SizedBox(
+          width: double.infinity,
+          height: 38,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  if (hasAsg) ...[
+                    Text(
+                      state!.assignment,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: const TextStyle(
+                        fontFamily: 'Space Grotesk',
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFFFFB300),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                   Text(
-                    state!.assignment,
+                    tcText,
                     maxLines: 1,
                     softWrap: false,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontFamily: 'Space Grotesk',
-                      fontSize: 13,
+                      fontSize: 18,
                       fontWeight: FontWeight.w700,
-                      color: Color(0xFFFFB300),
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                      color: hasTc ? const Color(0xFF4DD0E1) : Colors.white38,
+                      letterSpacing: 1.0,
                     ),
                   ),
-                  const SizedBox(width: 8),
                 ],
-                Text(
-                  tcText,
-                  maxLines: 1,
-                  softWrap: false,
-                  style: TextStyle(
-                    fontFamily: 'Space Grotesk',
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                    color: hasTc ? const Color(0xFF4DD0E1) : Colors.white38,
-                    letterSpacing: 1.0,
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
         ),

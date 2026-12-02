@@ -714,6 +714,17 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
   Timer? _meterIdleTimer;
 
   @override
+  void didUpdateWidget(covariant _McuTrackStrip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActive && !widget.isActive) {
+      _meterIdleTimer?.cancel();
+      _peakTimer?.cancel();
+      _liveMeterLevel.value = 0;
+      _peakAlert.value = false;
+    }
+  }
+
+  @override
   void dispose() {
     _peakTimer?.cancel();
     _meterIdleTimer?.cancel();
@@ -788,6 +799,7 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
       }
     });
     ref.listen(mcuMeterProvider(strip), (_, next) {
+      if (!widget.isActive) return;
       final meter = next.value;
       final level = meter?.level ?? 0;
       _liveMeterLevel.value = level;
@@ -1020,7 +1032,11 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
               child: Stack(
                 children: [
                   Positioned.fill(
-                    child: McuMeterBar(strip: strip, embeddedMode: true),
+                    child: McuMeterBar(
+                      strip: strip,
+                      embeddedMode: true,
+                      isActive: widget.isActive,
+                    ),
                   ),
                   const Positioned.fill(child: _UnityHairline()),
                   Positioned.fill(
@@ -1202,62 +1218,64 @@ class _McuDbReadout extends StatelessWidget {
       ?meterLevelListenable,
       ?peakAlertListenable,
     ]);
-    return Container(
-      height: 36,
-      color: _McuColors.dbBg,
-      padding: const EdgeInsets.symmetric(horizontal: 2),
-      alignment: Alignment.center,
-      child: ListenableBuilder(
-        listenable: merged,
-        builder: (context, _) {
-          final touched = touchedListenable.value;
-          final raw = rawListenable.value;
-          final meterLevel = meterLevelListenable?.value ?? 0;
-          final isPeakAlert = peakAlertListenable?.value ?? false;
+    return RepaintBoundary(
+      child: Container(
+        height: 36,
+        color: _McuColors.dbBg,
+        padding: const EdgeInsets.symmetric(horizontal: 2),
+        alignment: Alignment.center,
+        child: ListenableBuilder(
+          listenable: merged,
+          builder: (context, _) {
+            final touched = touchedListenable.value;
+            final raw = rawListenable.value;
+            final meterLevel = meterLevelListenable?.value ?? 0;
+            final isPeakAlert = peakAlertListenable?.value ?? false;
 
-          final String text;
-          final Color targetColor;
-          final Duration duration;
-          if (touched) {
-            text = raw == null
-                ? '—'
-                : ControlValueFormatter.formatMcuDb(raw / 16383.0);
-            targetColor = _McuColors.controlBlue;
-            duration = Duration.zero;
-          } else if (isPeakAlert) {
-            text = ControlValueFormatter.formatMcuMeterDb(
-              meterLevel,
-              overload: true,
-            );
-            targetColor = _McuColors.recordRed;
-            duration = Duration.zero;
-          } else if (meterLevel > 0) {
-            text = ControlValueFormatter.formatMcuMeterDb(meterLevel);
-            targetColor = _McuColors.neutralFg;
-            duration = const Duration(milliseconds: 500);
-          } else {
-            text = raw == null
-                ? '—'
-                : ControlValueFormatter.formatMcuDb(raw / 16383.0);
-            targetColor = _McuColors.neutralFg;
-            duration = const Duration(milliseconds: 500);
-          }
+            final String text;
+            final Color targetColor;
+            final Duration duration;
+            if (touched) {
+              text = raw == null
+                  ? '—'
+                  : ControlValueFormatter.formatMcuDb(raw / 16383.0);
+              targetColor = _McuColors.controlBlue;
+              duration = Duration.zero;
+            } else if (isPeakAlert) {
+              text = ControlValueFormatter.formatMcuMeterDb(
+                meterLevel,
+                overload: true,
+              );
+              targetColor = _McuColors.recordRed;
+              duration = Duration.zero;
+            } else if (meterLevel > 0) {
+              text = ControlValueFormatter.formatMcuMeterDb(meterLevel);
+              targetColor = _McuColors.neutralFg;
+              duration = const Duration(milliseconds: 500);
+            } else {
+              text = raw == null
+                  ? '—'
+                  : ControlValueFormatter.formatMcuDb(raw / 16383.0);
+              targetColor = _McuColors.neutralFg;
+              duration = const Duration(milliseconds: 500);
+            }
 
-          return FittedBox(
-            fit: BoxFit.scaleDown,
-            child: AnimatedDefaultTextStyle(
-              duration: duration,
-              curve: Curves.easeOut,
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w700,
-                fontFeatures: const [FontFeature.tabularFigures()],
-                color: targetColor,
+            return FittedBox(
+              fit: BoxFit.scaleDown,
+              child: AnimatedDefaultTextStyle(
+                duration: duration,
+                curve: Curves.easeOut,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                  color: targetColor,
+                ),
+                child: Text(text, maxLines: 1),
               ),
-              child: Text(text, maxLines: 1),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
@@ -1596,29 +1614,31 @@ class _McuLineFaderState extends ConsumerState<McuLineFader>
             if (_activePointerId != event.pointer) return;
             _endTouch(sendFinal: false);
           },
-          child: ValueListenableBuilder<double?>(
-            valueListenable: _normalizedNotifier,
-            builder: (context, norm, _) {
-              final lineBottom = norm == null
-                  ? null
-                  : (norm * (height - 2.0).clamp(0.0, height));
-              return Stack(
-                children: [
-                  if (lineBottom != null)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: lineBottom,
-                      child: IgnorePointer(
-                        child: Container(
-                          height: 2,
-                          color: _McuColors.controlBlue,
+          child: RepaintBoundary(
+            child: ValueListenableBuilder<double?>(
+              valueListenable: _normalizedNotifier,
+              builder: (context, norm, _) {
+                final lineBottom = norm == null
+                    ? null
+                    : (norm * (height - 2.0).clamp(0.0, height));
+                return Stack(
+                  children: [
+                    if (lineBottom != null)
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: lineBottom,
+                        child: IgnorePointer(
+                          child: Container(
+                            height: 2,
+                            color: _McuColors.controlBlue,
+                          ),
                         ),
                       ),
-                    ),
-                ],
-              );
-            },
+                  ],
+                );
+              },
+            ),
           ),
         );
       },

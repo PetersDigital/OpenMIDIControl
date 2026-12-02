@@ -18,10 +18,12 @@ class McuMeterBar extends ConsumerStatefulWidget {
     super.key,
     required this.strip,
     this.embeddedMode = false,
+    this.isActive = true,
   });
 
   final int strip;
   final bool embeddedMode;
+  final bool isActive;
 
   @override
   ConsumerState<McuMeterBar> createState() => _McuMeterBarState();
@@ -48,6 +50,15 @@ class _McuMeterBarState extends ConsumerState<McuMeterBar>
   @override
   void didUpdateWidget(covariant McuMeterBar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActive && !widget.isActive) {
+      _lastTickElapsed = null;
+      _ticker?.stop();
+    } else if (!oldWidget.isActive && widget.isActive) {
+      _syncTicker(
+        ref.read(midiServiceProvider).mcuMeterState(widget.strip),
+        ref.read(appLifecycleStateProvider),
+      );
+    }
     if (oldWidget.strip != widget.strip) {
       final meter = ref.read(midiServiceProvider).mcuMeterState(widget.strip);
       _overload = meter?.overload ?? false;
@@ -91,6 +102,7 @@ class _McuMeterBarState extends ConsumerState<McuMeterBar>
 
   void _syncTicker(McuMeterState? meter, AppLifecycleState lifecycle) {
     final active =
+        widget.isActive &&
         lifecycle == AppLifecycleState.resumed &&
         ((meter != null && meter.level > 0) || _levelNotifier.value > 0.015);
     if (active) {
@@ -152,6 +164,12 @@ class _McuMeterPainter extends CustomPainter {
   final bool overload;
   final bool embeddedMode;
 
+  final Paint _bgPaint = Paint()..color = const Color(0xFF1A1D24);
+  final Paint _gradientPaint = Paint();
+  final Paint _capPaint = Paint();
+  Size? _lastShaderSize;
+  bool? _lastEmbeddedMode;
+
   @override
   void paint(Canvas canvas, Size size) {
     const capHeight = 3.0;
@@ -161,20 +179,15 @@ class _McuMeterPainter extends CustomPainter {
 
     final trackRect = Rect.fromLTWH(0, barTop, size.width, barHeight);
     if (!embeddedMode) {
-      canvas.drawRect(trackRect, Paint()..color = const Color(0xFF1A1D24));
+      canvas.drawRect(trackRect, _bgPaint);
     }
 
     final level = levelNotifier.value;
     if (level > 0.01) {
-      final fillHeight = barHeight * (level / McuMeterState.maxLevel);
-      final fillRect = Rect.fromLTWH(
-        0,
-        size.height - fillHeight,
-        size.width,
-        fillHeight,
-      );
-      final gradientPaint = Paint()
-        ..shader = LinearGradient(
+      if (_lastShaderSize != size || _lastEmbeddedMode != embeddedMode) {
+        _lastShaderSize = size;
+        _lastEmbeddedMode = embeddedMode;
+        _gradientPaint.shader = LinearGradient(
           begin: Alignment.bottomCenter,
           end: Alignment.topCenter,
           colors: embeddedMode
@@ -192,19 +205,22 @@ class _McuMeterPainter extends CustomPainter {
                 ],
           stops: const [0.0, 0.65, 0.85, 1.0],
         ).createShader(trackRect);
-      canvas.drawRect(fillRect, gradientPaint);
+      }
+      final fillHeight = barHeight * (level / McuMeterState.maxLevel);
+      final fillRect = Rect.fromLTWH(
+        0,
+        size.height - fillHeight,
+        size.width,
+        fillHeight,
+      );
+      canvas.drawRect(fillRect, _gradientPaint);
     }
 
     if (!embeddedMode || overload) {
-      canvas.drawRect(
-        Rect.fromLTWH(0, 0, size.width, capHeight),
-        Paint()
-          ..color = overload
-              ? (embeddedMode
-                    ? const Color(0xFFFF5252)
-                    : const Color(0xFFFF3B30))
-              : const Color(0xFF1A1D24),
-      );
+      _capPaint.color = overload
+          ? (embeddedMode ? const Color(0xFFFF5252) : const Color(0xFFFF3B30))
+          : const Color(0xFF1A1D24);
+      canvas.drawRect(Rect.fromLTWH(0, 0, size.width, capHeight), _capPaint);
     }
   }
 
