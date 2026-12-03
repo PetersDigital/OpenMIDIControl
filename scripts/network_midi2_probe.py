@@ -13,6 +13,7 @@ import time
 
 
 MAGIC = b"MIDI"
+ENDPOINT_NAME = b"OMC Gate 0 Probe"
 MAX_DATAGRAM = 1400
 INVITE, ACCEPTED, PENDING = 0x01, 0x10, 0x11
 PING, PONG = 0x20, 0x21
@@ -50,20 +51,60 @@ def decode(packet):
 
 
 def identity(code, instance):
-    name = b"OMC Gate 0 Probe"
     product = instance.encode("ascii")
     padded_product = product + b"\0" * (-len(product) % 4)
-    return command(code, (len(name) // 4) << 8, name + padded_product)
+    return command(code, (len(ENDPOINT_NAME) // 4) << 8, ENDPOINT_NAME + padded_product)
 
 
-def has_channel_voice(payload):
+def ump_messages(payload):
+    messages = []
     offset = 0
-    found = False
     while offset < len(payload):
         message_type = payload[offset] >> 4
-        offset += UMP_WORD_COUNTS[message_type] * 4
-        found |= message_type in (2, 4)
-    return found and offset == len(payload)
+        end = offset + UMP_WORD_COUNTS[message_type] * 4
+        if end > len(payload):
+            return []
+        messages.append(payload[offset:end])
+        offset = end
+    return messages
+
+
+def stream_text(status, value, prefix=b""):
+    capacity = 14 - len(prefix)
+    result = bytearray()
+    for offset in range(0, len(value), capacity):
+        end = offset + capacity
+        if offset == 0:
+            form = 0 if end >= len(value) else 1
+        else:
+            form = 3 if end >= len(value) else 2
+        result.extend(struct.pack("!H", 0xF000 | (form << 10) | status))
+        result.extend((prefix + value[offset:end]).ljust(14, b"\0"))
+    return bytes(result)
+
+
+def discovery_replies(message, instance):
+    if len(message) != 16 or message[0] != 0xF0:
+        return b""
+    status = message[1]
+    if status == 0x00:
+        # One static bidirectional block on group 0. MIDI 2.0, with JR off.
+        replies = (
+            struct.pack("!4I", 0xF0010101, 0x81000200, 0, 0),
+            # Development identity used only by this non-commercial bench probe.
+            struct.pack("!4I", 0xF0020000, 0x007C0000, 0x01000100, 0),
+            stream_text(0x03, ENDPOINT_NAME),
+            stream_text(0x04, instance.encode("ascii")),
+            struct.pack("!4I", 0xF0060200, 0, 0, 0),
+        )
+        return b"".join(reply for bit, reply in enumerate(replies) if message[7] & (1 << bit))
+    if status == 0x05:
+        return struct.pack("!4I", 0xF0060200, 0, 0, 0)
+    if status == 0x10 and message[2] in (0, 0xFF):
+        info = struct.pack("!4I", 0xF0118003, 0x00010000, 0, 0) if message[3] & 1 else b""
+        name = stream_text(0x12, b"Probe Group", b"\0") if message[3] & 2 else b""
+        return info + name
+    return b""
 
 
 def capture(started, direction, packet):
@@ -103,6 +144,7 @@ def probe(sock, args):
     ping_id = 0
     history = {}
     sequence = 0
+    received_sequence = None
     received_ump = False
     requested = False
     sent_ump = False
@@ -174,11 +216,24 @@ def probe(sock, args):
                 if code != PENDING:
                     return 1
             elif established and code == UMP:
-                if has_channel_voice(payload):
-                    received_ump = True
                 if args.request_retransmit and payload and not requested:
                     send(command(RETRANSMIT, specific, struct.pack("!HH", 1, 0)))
                     requested = True
+                # Windows repeats earlier commands for FEC and retransmit.
+                if received_sequence is not None:
+                    advance = (specific - received_sequence) & 0xFFFF
+                    if not 0 < advance < 0x8000:
+                        continue
+                received_sequence = specific
+                replies = bytearray()
+                for message in ump_messages(payload):
+                    received_ump |= message[0] >> 4 in (2, 4)
+                    replies.extend(discovery_replies(message, args.instance))
+                while replies:
+                    # Each Stream reply is 16 bytes. Respect the command word limit.
+                    send_ump(replies[:1008])
+                    del replies[:1008]
+                    next_idle = time.monotonic() + 0.2
             elif established and code == RETRANSMIT and len(payload) == 4:
                 count, _ = struct.unpack("!HH", payload)
                 pending = [

@@ -32,6 +32,24 @@
       "expected": [{"type": "retransmit-request", "specific": "0000", "words": ["00010000"]}]
     },
     {
+      "scenario": "probe declares one static block and sends endpoint metadata",
+      "hex": "4d494449 ff180000 f0010101 81000200 00000000 00000000 f0020000 007c0000 01000100 00000000 f4034f4d 43204761 74652030 2050726f fc036265 00000000 00000000 00000000 f0044f4d 432d4741 54452d30 00000000 f0060200 00000000 00000000 00000000",
+      "expected": [{"type": "ump-data", "specific": "0000", "words": ["f0010101", "81000200", "00000000", "00000000", "f0020000", "007c0000", "01000100", "00000000", "f4034f4d", "43204761", "74652030", "2050726f", "fc036265", "00000000", "00000000", "00000000", "f0044f4d", "432d4741", "54452d30", "00000000", "f0060200", "00000000", "00000000", "00000000"]}]
+    },
+    {
+      "scenario": "Windows host requests all Function Block info and names after Endpoint Info",
+      "hex": "4d494449 ff040000 f0000101 0000001f 00000000 00000000 ff040001 f010ff03 00000000 00000000 00000000",
+      "expected": [
+        {"type": "ump-data", "specific": "0000", "words": ["f0000101", "0000001f", "00000000", "00000000"]},
+        {"type": "ump-data", "specific": "0001", "words": ["f010ff03", "00000000", "00000000", "00000000"]}
+      ]
+    },
+    {
+      "scenario": "probe replies with bidirectional Function Block zero on group zero",
+      "hex": "4d494449 ff080001 f0118003 00010000 00000000 00000000 f0120050 726f6265 2047726f 75700000",
+      "expected": [{"type": "ump-data", "specific": "0001", "words": ["f0118003", "00010000", "00000000", "00000000", "f0120050", "726f6265", "2047726f", "75700000"]}]
+    },
+    {
       "scenario": "Windows client sends exact pitch bend after two empty FEC commands",
       "hex": "4d494449 ff000009 ff00000a ff02000b 40e00000 80000002",
       "expected": [
