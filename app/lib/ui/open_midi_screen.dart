@@ -15,16 +15,14 @@ import '../core/models/action_payload.dart';
 import '../core/protocol/mcu/mcu_codec.dart';
 import 'global_ui_scale_state.dart';
 import 'header_transport_state.dart';
-import 'midi_action_dispatcher.dart';
 import 'midi_service.dart';
 import 'midi_settings_state.dart'
     show
-        MidiProtocolMode,
         effectiveSurfaceLabelProvider,
         mcuLampLitProvider,
         mcuRouteActiveProvider,
         mcuSessionStatusProvider,
-        midiProtocolModeProvider,
+        midiRouteBindingsProvider,
         midiRouteStatusProvider;
 import 'performance_ticker_mixin.dart';
 import 'layout_document_state.dart';
@@ -235,7 +233,7 @@ class _OpenMIDIMainScreenState extends ConsumerState<OpenMIDIMainScreen> {
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(midiProtocolModeProvider);
+    ref.watch(midiRouteBindingsProvider);
     final orientation = MediaQuery.orientationOf(context);
     final size = MediaQuery.sizeOf(context);
     final isLandscape = orientation == Orientation.landscape;
@@ -1166,8 +1164,9 @@ class _GridButton extends ConsumerStatefulWidget {
 
 class _GridButtonState extends ConsumerState<_GridButton>
     with PerformanceTickerMixin {
-  final _gate = MidiGate.transport();
   int? _pointer;
+  VoidCallback? _releaseGeneric;
+  VoidCallback? _tapMcu;
 
   @override
   void initState() {
@@ -1197,59 +1196,62 @@ class _GridButtonState extends ConsumerState<_GridButton>
 
   void _release() {
     _pointer = null;
-    _gate.release();
+    _tapMcu = null;
+    final release = _releaseGeneric;
+    _releaseGeneric = null;
+    release?.call();
   }
 
-  void _handlePointerDown(PointerDownEvent event, ActionPayload? payload) {
+  void _handlePointerDown(
+    PointerDownEvent event,
+    ActionPayload? payload,
+    McuActionPayload mcuTarget,
+  ) {
     if (_pointer != null || event.buttons != kPrimaryButton) return;
+    final midi = ref.read(midiServiceProvider);
     setState(() => _pointer = event.pointer);
-    if (payload != null) _gate.press(ref.read(midiServiceProvider), payload);
-  }
-
-  void _handlePointerUp(PointerEvent event, McuActionPayload? mcuTarget) {
-    if (event.pointer != _pointer) return;
-    setState(_release);
-    final bounds = context.size;
-    if (event is PointerUpEvent &&
-        mcuTarget != null &&
-        bounds != null &&
-        (Offset.zero & bounds).contains(event.localPosition)) {
-      _activate(null, mcuTarget);
+    final token = midi.mcuRouteToken;
+    if (token != null) {
+      _tapMcu = () {
+        if (identical(token, midi.mcuRouteToken)) {
+          midi.tapMcuSwitch(mcuTarget);
+        }
+      };
+    } else if (payload != null) {
+      _releaseGeneric = midi.beginGenericHeaderTransport(payload);
     }
   }
 
-  void _activate(ActionPayload? payload, McuActionPayload? mcuTarget) {
+  void _handlePointerUp(PointerEvent event) {
+    if (event.pointer != _pointer) return;
+    final tap = _tapMcu;
+    setState(_release);
+    final bounds = context.size;
+    if (event is PointerUpEvent &&
+        tap != null &&
+        bounds != null &&
+        (Offset.zero & bounds).contains(event.localPosition)) {
+      tap();
+    }
+  }
+
+  void _activate(ActionPayload? payload, McuActionPayload mcuTarget) {
     if (_pointer != null) return;
     final midi = ref.read(midiServiceProvider);
-    if (mcuTarget != null) {
+    if (midi.hasMcuRoute) {
       midi.tapMcuSwitch(mcuTarget);
     } else if (payload != null) {
-      _gate.press(midi, payload);
-      _gate.release();
+      midi.beginGenericHeaderTransport(payload)?.call();
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final protocol = ref.watch(midiProtocolModeProvider).value;
-    final isAuto = protocol == MidiProtocolMode.auto;
-    final mcuRoute =
-        (isAuto || protocol == MidiProtocolMode.mcu) &&
-        (ref.watch(mcuRouteActiveProvider).value ?? false);
-    final isMcu = mcuRoute || protocol == MidiProtocolMode.mcu;
-    ref.listen(midiProtocolModeProvider, (previous, next) {
-      if (previous?.value != next.value && _pointer != null) setState(_release);
-    });
-    if (isMcu || isAuto) {
-      ref.listen(mcuRouteActiveProvider, (previous, next) {
-        if (previous?.value != next.value && _pointer != null) {
-          setState(_release);
-        }
-      });
-    }
-    final mcuTarget = mcuRoute
-        ? McuActionPayload.transport(McuCodec.headerActions[widget.role.index])
-        : null;
+    ref.watch(midiRouteBindingsProvider);
+    final mcuRoute = ref.watch(mcuRouteActiveProvider).value ?? false;
+    final mcuTarget = McuActionPayload.transport(
+      McuCodec.headerActions[widget.role.index],
+    );
     ref.listen<ActionPayload?>(
       headerTransportMappingsProvider.select((m) => m[widget.role]),
       (previous, next) {
@@ -1259,14 +1261,12 @@ class _GridButtonState extends ConsumerState<_GridButton>
       },
     );
 
-    final payload = isMcu
-        ? null
-        : ref.watch(
-            headerTransportMappingsProvider.select((m) => m[widget.role]),
-          );
+    final payload = ref.watch(
+      headerTransportMappingsProvider.select((m) => m[widget.role]),
+    );
     final address = HeaderTransportMappingsNotifier.feedbackAddress(payload);
-    final enabled = mcuTarget != null || (address != null && payload != null);
-    final isLit = mcuTarget != null
+    final enabled = mcuRoute || (address != null && payload != null);
+    final isLit = mcuRoute
         ? ref.watch(mcuLampLitProvider(McuCodec.switchNote(mcuTarget)))
         : address != null &&
               ref.watch(
@@ -1323,10 +1323,10 @@ class _GridButtonState extends ConsumerState<_GridButton>
           child: Listener(
             behavior: HitTestBehavior.opaque,
             onPointerDown: enabled
-                ? (event) => _handlePointerDown(event, payload)
+                ? (event) => _handlePointerDown(event, payload, mcuTarget)
                 : null,
-            onPointerUp: (event) => _handlePointerUp(event, mcuTarget),
-            onPointerCancel: (event) => _handlePointerUp(event, null),
+            onPointerUp: _handlePointerUp,
+            onPointerCancel: _handlePointerUp,
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final baseSize = constraints.smallest.shortestSide;

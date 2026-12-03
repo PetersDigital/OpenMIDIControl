@@ -7,7 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../../models/midi_event.dart';
-import 'sink_node.dart';
+import '../../transport/midi_port_backend.dart';
 
 @pragma('vm:entry-point')
 void _nativeTransportWorker(List<dynamic> args) {
@@ -49,7 +49,7 @@ void _sendBatch(MethodChannel channel, Int64List batch, int? generation) {
   );
 }
 
-class NativeTransportSinkNode extends SinkNode {
+class NativeTransportSinkNode extends MidiPortBackend {
   final MethodChannel channel;
   final int? mcuGeneration;
 
@@ -215,6 +215,7 @@ class NativeTransportSinkNode extends SinkNode {
   static int _transportFlags(MidiEvent event) =>
       (event.isFinal ? 1 : 0) | (event.acceptFeedback ? 2 : 0);
 
+  @override
   void dispose() {
     _isDisposed = true;
     _flushTimer?.cancel();

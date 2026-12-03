@@ -92,6 +92,31 @@ final class NetworkMidi2Session {
   int? _peerByeReason;
   int? get peerByeReason => _peerByeReason;
 
+  /// Earliest timer deadline on the worker's monotonic time base.
+  int? get nextWakeMs => switch (_state) {
+    NetworkMidi2State.idle || NetworkMidi2State.closed => null,
+    NetworkMidi2State.waitingForApproval => _deadline,
+    NetworkMidi2State.inviting ||
+    NetworkMidi2State.resetting ||
+    NetworkMidi2State.closing => _retryAt < _deadline ? _retryAt : _deadline,
+    NetworkMidi2State.established => _establishedWake(),
+  };
+
+  int _establishedWake() {
+    var next = _lastPeerActivity + _peerTimeoutMs;
+    void consider(int? deadline) {
+      if (deadline != null && deadline < next) next = deadline;
+    }
+
+    consider(_pingAt);
+    consider(_acceptRetryAt);
+    consider(_requestAt);
+    if (_motionLength != 0) consider(_motionAt);
+    if (_emptyRemaining != 0) consider(_emptyAt);
+    if (_retryCount != 0) consider(_lastTick);
+    return next;
+  }
+
   int _lastTick = 0;
   int _deadline = 0;
   int _retryAt = 0;
