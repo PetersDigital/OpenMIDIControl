@@ -101,7 +101,7 @@ jobs:
           artifact-name: openmidicontrol-${{ steps.tag.outputs.prerelease-tag }}-android
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: 'CD: Cosign Sign and Verify'
         uses: ./.github/actions/cosign-sign-verify
@@ -109,7 +109,7 @@ jobs:
           artifact_path: ${{ steps.build_android.outputs.apk-path }}
           repository: ${{ github.repository }}
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-apk
           retention-days: 1
@@ -142,7 +142,7 @@ jobs:
           artifact-name: openmidicontrol-${{ needs.build-beta.outputs.beta-tag }}-windows
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: 'CD: Cosign Sign and Verify (Windows)'
         uses: ./.github/actions/cosign-sign-verify
@@ -150,7 +150,7 @@ jobs:
           artifact_path: ${{ steps.build_windows.outputs.zip-path }}
           repository: ${{ github.repository }}
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-build
           retention-days: 1
@@ -186,7 +186,7 @@ jobs:
           subject_path: openmidicontrol-*-windows.zip
 
       - name: Upload Provenance Artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: provenance-attestations
           retention-days: 1
@@ -252,7 +252,7 @@ jobs:
           has-windows: ${{ needs.build-beta.outputs.has_windows }}
 
       - name: Create Beta Pre-release
-        uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3.0.2
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         env:
           FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
         with:
