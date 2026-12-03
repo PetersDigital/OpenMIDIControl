@@ -1,0 +1,296 @@
+// Copyright (c) 2026 Peters Digital
+// SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-Commercial
+package com.petersdigital.openmidicontrol
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.nsd.NsdManager
+import android.net.wifi.WifiManager
+import android.os.Handler
+import android.os.Looper
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.Inet4Address
+import java.net.UnknownHostException
+
+/** Android owns LAN discovery and Wi-Fi policy. The Dart worker owns UDP MIDI. */
+internal class NetworkMidi2AndroidBridge(
+    context: Context,
+    messenger: BinaryMessenger,
+) : EventChannel.StreamHandler, MethodChannel.MethodCallHandler {
+    private companion object {
+        const val CHANNEL = "com.petersdigital.openmidicontrol/network_midi2"
+    }
+
+    private data class Lan(val network: Network, val address: String, val wifi: Boolean) {
+        fun toMap() = mapOf(
+            "id" to network.networkHandle,
+            "address" to address,
+            "wifi" to wifi,
+        )
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    private val wifiManager = context.getSystemService(WifiManager::class.java)
+    private val methods = MethodChannel(messenger, CHANNEL)
+    private val events = EventChannel(messenger, "${CHANNEL}_events")
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var sink: EventChannel.EventSink? = null
+    private val nsd = NetworkMidi2Nsd(
+        context.getSystemService(NsdManager::class.java), context.mainExecutor, ::emit,
+    )
+    private val addresses = mutableMapOf<Network, String>()
+    private val wifiNetworks = mutableMapOf<Network, Boolean>()
+    private var lan: Lan? = null
+    private var foreground = false
+    private var background = false
+    private var watching = false
+    private var closed = false
+    private var sessionNetwork: Long? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var lockFailed = false
+
+    private val networks = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            when {
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ->
+                    wifiNetworks[network] = true
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ->
+                    wifiNetworks[network] = false
+                else -> wifiNetworks.remove(network)
+            }
+            chooseLan()
+        }
+
+        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+            val address = ipv4(properties)
+            if (address == null) addresses.remove(network) else addresses[network] = address
+            chooseLan()
+        }
+
+        override fun onLost(network: Network) {
+            wifiNetworks.remove(network)
+            addresses.remove(network)
+            chooseLan()
+        }
+    }
+
+    init {
+        methods.setMethodCallHandler(this)
+        events.setStreamHandler(this)
+    }
+
+    fun setForeground(value: Boolean) {
+        if (closed) return
+        foreground = value
+        if (value) background = false
+        applyWifiLock()
+        emitLifecycle(if (value) "foreground" else "inactive")
+    }
+
+    fun onBackground() {
+        if (closed) return
+        background = true
+        foreground = false
+        stopLanActivity()
+        emitLifecycle("background")
+    }
+
+    override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+        if (closed) return
+        sink = events
+        emitLifecycle(if (background) "background" else if (foreground) "foreground" else "inactive")
+        try {
+            if (!watching) {
+                val request = NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    .build()
+                connectivity.registerNetworkCallback(request, networks, handler)
+                watching = true
+            }
+            seedActiveNetwork()
+            emit(mapOf("type" to "lan", "lan" to lan?.toMap()))
+        } catch (error: RuntimeException) {
+            emit(mapOf("type" to "error", "operation" to "network", "detail" to error.message))
+        }
+    }
+
+    override fun onCancel(arguments: Any?) {
+        sink = null
+        stopLanActivity()
+        if (watching) {
+            runCatching { connectivity.unregisterNetworkCallback(networks) }
+            watching = false
+        }
+        addresses.clear()
+        wifiNetworks.clear()
+        lan = null
+    }
+
+    override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        try {
+            when (call.method) {
+                "getLan" -> {
+                    if (lan == null) seedActiveNetwork()
+                    result.success(lan?.toMap())
+                }
+                "startDiscovery" -> {
+                    nsd.browse(requireLan(call).network)
+                    result.success(null)
+                }
+                "stopDiscovery" -> {
+                    nsd.stopBrowsing()
+                    result.success(null)
+                }
+                "advertise" -> {
+                    val selected = requireLan(call)
+                    val instance = requireNotNull(call.argument<String>("instance"))
+                    val name = requireNotNull(call.argument<String>("name"))
+                    val product = requireNotNull(call.argument<String>("productInstanceId"))
+                    val port = requireNotNull(call.argument<Number>("port")).toInt()
+                    val request = requireNotNull(call.argument<Number>("request")).toLong()
+                    require(port in 1..65535) { "Invalid UDP port" }
+                    nsd.advertise(NetworkMidi2Nsd.Advertisement(selected.network, instance, name, product, port, request))
+                    result.success(null)
+                }
+                "stopAdvertising" -> {
+                    nsd.advertise(null)
+                    result.success(null)
+                }
+                "resolveHost" -> resolveHost(requireLan(call), requireNotNull(call.argument<String>("host")), result)
+                "setSessionActive" -> {
+                    sessionNetwork = if (call.argument<Boolean>("active") == true) {
+                        val network = call.argument<Number>("networkId")?.toLong()
+                        network?.takeIf { it == lan?.network?.networkHandle && !background }
+                    } else {
+                        null
+                    }
+                    if (sessionNetwork == null) lockFailed = false
+                    applyWifiLock()
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        } catch (error: SecurityException) {
+            result.error("network_permission", error.message, null)
+        } catch (error: RuntimeException) {
+            result.error("network_unavailable", error.message, null)
+        }
+    }
+
+    private fun requireLan(call: MethodCall): Lan {
+        val selected = lan
+        check(!background && selected != null &&
+            selected.network.networkHandle == call.argument<Number>("networkId")?.toLong()) {
+            "The selected IPv4 LAN is unavailable"
+        }
+        return selected
+    }
+
+    private fun resolveHost(selected: Lan, host: String, result: MethodChannel.Result) {
+        scope.launch {
+            try {
+                val address = withContext(Dispatchers.IO) {
+                    selected.network.getAllByName(host)
+                        .firstOrNull { it is Inet4Address }?.hostAddress
+                }
+                when {
+                    selected != lan || background -> result.error("network_unavailable", "The LAN changed", null)
+                    address == null -> result.error("ipv4_required", "The host has no IPv4 address", null)
+                    else -> result.success(address)
+                }
+            } catch (error: UnknownHostException) {
+                result.error("host_not_found", error.message, null)
+            } catch (error: SecurityException) {
+                result.error("network_permission", error.message, null)
+            }
+        }
+    }
+
+    private fun ipv4(properties: LinkProperties?): String? = properties?.linkAddresses
+        ?.map { it.address }
+        ?.firstOrNull { it is Inet4Address && !it.isLoopbackAddress && !it.isAnyLocalAddress }
+        ?.hostAddress
+
+    private fun seedActiveNetwork() {
+        val active = connectivity.activeNetwork ?: return
+        val capabilities = connectivity.getNetworkCapabilities(active) ?: return
+        val properties = connectivity.getLinkProperties(active) ?: return
+        networks.onCapabilitiesChanged(active, capabilities)
+        networks.onLinkPropertiesChanged(active, properties)
+    }
+
+    private fun chooseLan() {
+        if (closed || sink == null) return
+        val active = connectivity.activeNetwork
+        val network = active?.takeIf { it in addresses && it in wifiNetworks }
+            ?: lan?.network?.takeIf { it in addresses && it in wifiNetworks }
+            ?: wifiNetworks.keys.firstOrNull { wifiNetworks[it] == true && it in addresses }
+            ?: wifiNetworks.keys.firstOrNull { it in addresses }
+        val next = network?.let { Lan(it, addresses.getValue(it), wifiNetworks.getValue(it)) }
+        if (lan == next) return
+        stopLanActivity()
+        lan = next
+        emit(mapOf("type" to "lan", "lan" to next?.toMap()))
+    }
+
+    private fun applyWifiLock() {
+        val selected = lan
+        val shouldHold = foreground && selected?.wifi == true &&
+            selected.network.networkHandle == sessionNetwork
+        if (!shouldHold) {
+            val held = wifiLock
+            wifiLock = null
+            if (held?.isHeld == true) runCatching { held.release() }
+            return
+        }
+        if (wifiLock?.isHeld == true || lockFailed) return
+        try {
+            wifiLock = wifiManager.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "OpenMIDIControl:NetworkMIDI2")
+                .apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+        } catch (error: RuntimeException) {
+            lockFailed = true
+            emit(mapOf("type" to "error", "operation" to "wifiLock", "detail" to error.message))
+        }
+    }
+
+    private fun stopLanActivity() {
+        sessionNetwork = null
+        applyWifiLock()
+        lockFailed = false
+        nsd.stopBrowsing()
+        nsd.advertise(null)
+    }
+
+    private fun emit(value: Map<String, Any?>) {
+        if (!closed) sink?.success(value)
+    }
+
+    private fun emitLifecycle(state: String) = emit(mapOf("type" to "lifecycle", "state" to state))
+
+    fun close() {
+        if (closed) return
+        closed = true
+        onCancel(null)
+        methods.setMethodCallHandler(null)
+        events.setStreamHandler(null)
+        scope.cancel()
+    }
+}
