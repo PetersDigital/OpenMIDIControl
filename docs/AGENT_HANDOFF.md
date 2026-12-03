@@ -1,5 +1,8 @@
 # Agent Handoff Guide
 
+> [!WARNING]
+> Keep this guide version- and milestone-agnostic. Put release-specific plans, bench procedures, build details, and acceptance criteria in the roadmap or the relevant qualification document. Link to those sources from this guide when needed.
+
 Privacy-safe, version-agnostic onboarding reference for AI agents working on **OpenMIDIControl**.
 
 ## 1. Where to Read Current State

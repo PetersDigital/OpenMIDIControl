@@ -59,6 +59,13 @@ OpenMIDIControl/
 | `app/android/.../VirtualMidiService.kt` | Virtual MIDI device for local routing |
 | `app/android/.../PeripheralMidiService.kt` | USB class compliance service |
 
+## Context & Token Efficiency (AI Agent Execution)
+
+- **Ignore Build & Cache Directories.** Never read or search inside `app/.dart_tool/`, `app/build/`, `app/android/.gradle/`, `app/android/app/build/`, `node_modules/`, or `**/__pycache__/`.
+- **Targeted Verification First.** During iterative implementation, run `flutter analyze --fatal-infos <modified_path>` and `flutter test <specific_test_file>` before running the full suite.
+- **Scoped Edits.** Only read files directly referenced by the active milestone in `IMPLEMENTATION.md` or `docs/AGENT_HANDOFF.md`. Apply minimal, in-place diffs to existing code.
+- **v0.6.0 Boundary.** Keep wireless MIDI transport adapters isolated behind `MidiPortBackend`. Preserve core `MidiRouter` DAG behavior and existing USB peripheral contracts.
+
 ## Build & Test Commands
 
 ### Prerequisites
