@@ -428,6 +428,33 @@ void main() {
       expect(peer.session.end, NetworkMidi2End.timeout);
     });
 
+    test(
+      'resume pings immediately and times out within one second without Pong',
+      () {
+        final peer = _connected().client;
+        peer.session.probeReachability(20);
+        expect(peer.last.code, NetworkMidi2Code.ping);
+        peer.session.receive(
+          _datagram(NetworkMidi2Code.pong, 0, [peer.last.wordAt(0) + 1]),
+          25,
+        );
+        peer.session.tick(1019);
+        expect(peer.session.state, NetworkMidi2State.established);
+        peer.session.tick(1020);
+        expect(peer.session.state, NetworkMidi2State.closing);
+        expect(peer.session.end, NetworkMidi2End.timeout);
+
+        final responding = _connected().client;
+        responding.session.probeReachability(20);
+        responding.session.receive(
+          _datagram(NetworkMidi2Code.pong, 0, [responding.last.wordAt(0)]),
+          50,
+        );
+        responding.session.tick(1020);
+        expect(responding.session.state, NetworkMidi2State.established);
+      },
+    );
+
     test('unrecoverable gap and missing reset reply end cleanly', () {
       final peer = _connected().client;
       peer.session.receive(_datagram(NetworkMidi2Code.ump, 1, _release), 1);
