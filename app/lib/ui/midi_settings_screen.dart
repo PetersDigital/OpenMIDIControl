@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Peters Digital
 // SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-Commercial
+import 'dart:io' show Platform;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -9,6 +11,7 @@ import 'midi_service.dart';
 import 'midi_settings_state.dart';
 import 'design_system.dart';
 import 'side_panel_state.dart';
+import 'widgets/network_midi2_connection_panel.dart';
 
 class MidiSettingsScreen extends ConsumerWidget {
   const MidiSettingsScreen({super.key});
@@ -233,6 +236,7 @@ class MidiSettingsScreen extends ConsumerWidget {
                     },
             ),
           ),
+          if (Platform.isAndroid) const NetworkMidi2ConnectionPanel(),
           Builder(
             builder: (ctx) {
               final usbMode = ref.watch(usbModeProvider);

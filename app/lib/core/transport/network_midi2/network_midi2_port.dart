@@ -104,6 +104,8 @@ final class NetworkMidi2Port {
 
   static Future<NetworkMidi2Port> open(NetworkMidi2PortConfig config) async {
     final port = NetworkMidi2Port._();
+    // A worker can report a bind failure before Isolate.spawn returns.
+    port._ready.future.ignore();
     port._receive.listen(port._handle);
     try {
       port._isolate = await Isolate.spawn(
@@ -162,6 +164,8 @@ final class NetworkMidi2Port {
 
   void decide(int generation, {required bool approve}) =>
       _commands?.send((generation, approve));
+
+  void probe(int generation) => _commands?.send((generation, 'probe'));
 
   Future<void> close() => _closeFuture ??= _close();
 
@@ -316,6 +320,8 @@ final class _Worker {
               session?.state == NetworkMidi2State.waitingForApproval &&
               session?.role == NetworkMidi2Role.host:
         session!.decideInvitation(approve, _clock.elapsedMilliseconds);
+      case (final int generation, 'probe') when generation == _generation:
+        session?.probeReachability(_clock.elapsedMilliseconds);
       case (final int generation, final TransferableTypedData data)
           when generation == _generation &&
               session?.state == NetworkMidi2State.established:

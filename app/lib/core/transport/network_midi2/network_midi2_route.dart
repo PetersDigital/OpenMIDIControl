@@ -106,6 +106,11 @@ final class NetworkMidi2Route extends MidiPortBackend {
     if (generation != null) _port?.decide(generation, approve: approve);
   }
 
+  void probe() {
+    final generation = _status?.generation;
+    if (generation != null) _port?.probe(generation);
+  }
+
   void _receive(NetworkMidi2Port port, NetworkMidi2PortEvent event) {
     if (_disposed || !identical(port, _port)) return;
     switch (event) {

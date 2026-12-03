@@ -251,6 +251,7 @@ class MidiService {
 
   void decideNetworkMidiInvitation(bool approve) =>
       _networkRoute.decide(approve);
+  void probeNetworkMidi() => _networkRoute.probe();
 
   Future<void> setRouteBindings(MidiRouteBindings bindings) async {
     if (_isDisposed || _bindings == bindings) return;

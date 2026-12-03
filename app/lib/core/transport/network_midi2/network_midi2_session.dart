@@ -109,6 +109,7 @@ final class NetworkMidi2Session {
     }
 
     consider(_pingAt);
+    consider(_probeDeadline);
     consider(_acceptRetryAt);
     consider(_requestAt);
     if (_motionLength != 0) consider(_motionAt);
@@ -125,6 +126,7 @@ final class NetworkMidi2Session {
   int _acceptRetryUntil = 0;
   int _pingAt = 0;
   int _pingId = 0;
+  int? _probeDeadline;
   int _byeReason = 0;
   int _sendSequence = 0;
   int _receiveSequence = 0;
@@ -295,8 +297,18 @@ final class NetworkMidi2Session {
     }
   }
 
+  /// Check a retained foreground session immediately after resuming.
+  void probeReachability(int nowMs) {
+    _checkClock(nowMs);
+    if (_state != NetworkMidi2State.established) return;
+    _probeDeadline = nowMs + 1000;
+    _ping(nowMs);
+  }
+
   void _tickEstablished(int nowMs) {
-    if (nowMs - _lastPeerActivity >= _peerTimeoutMs) {
+    final probeDeadline = _probeDeadline;
+    if ((probeDeadline != null && nowMs >= probeDeadline) ||
+        nowMs - _lastPeerActivity >= _peerTimeoutMs) {
       _beginClose(NetworkMidi2End.timeout, 0x04, nowMs);
       return;
     }
@@ -311,9 +323,7 @@ final class NetworkMidi2Session {
       }
     }
     if (nowMs >= _pingAt) {
-      _pingAt = nowMs + _pingIntervalMs;
-      _pingId = (_pingId + 1) & 0xffffffff;
-      _sendControl(NetworkMidi2Code.ping, 0, _pingId);
+      _ping(nowMs);
     }
     if (_emptyRemaining != 0 && nowMs >= _emptyAt) {
       _sendFresh(_noWords, 0, nowMs);
@@ -333,6 +343,13 @@ final class NetworkMidi2Session {
       _requestAt = retryAt < _requestDeadline ? retryAt : _requestDeadline;
     }
     _flushRetransmit();
+  }
+
+  void _ping(int nowMs) {
+    _pingAt = nowMs + _pingIntervalMs;
+    _pingId = (_pingId + 1) & 0xffffffff;
+    if (_pingId == 0) _pingId = 1;
+    _sendControl(NetworkMidi2Code.ping, 0, _pingId);
   }
 
   void _handle(NetworkMidi2Command command, int nowMs) {
@@ -433,6 +450,7 @@ final class NetworkMidi2Session {
       case NetworkMidi2Code.pong:
         if (_pingId != 0 && command.wordAt(0) == _pingId) {
           _lastPeerActivity = nowMs;
+          _probeDeadline = null;
         }
       case NetworkMidi2Code.accepted:
       case NetworkMidi2Code.pending:
@@ -639,6 +657,7 @@ final class NetworkMidi2Session {
     _acceptRetryAt = null;
     _requestAt = null;
     _emptyRemaining = 0;
+    _probeDeadline = null;
   }
 
   void _flushMotion(int nowMs) {
