@@ -22,6 +22,7 @@ enum NetworkMidi2End {
   peerClose,
   declined,
   authenticationRequired,
+  unexpectedPeer,
   timeout,
 }
 
@@ -38,12 +39,14 @@ final class NetworkMidi2Session {
     required this.onUmpWords,
     this.requireApproval = true,
     this.onReset,
+    this.expectedProductInstanceId,
   }) : _identity = _encodeIdentity(identity) {
     _datagramBytes.setUint32(0, NetworkMidi2Codec.magic);
   }
 
   final NetworkMidi2Role role;
   final bool requireApproval;
+  final String? expectedProductInstanceId;
   final void Function(Uint8List) sendDatagram;
   final void Function(Uint32List) onUmpWords;
   final void Function()? onReset;
@@ -103,13 +106,12 @@ final class NetworkMidi2Session {
   };
 
   int _establishedWake() {
-    var next = _lastPeerActivity + _peerTimeoutMs;
+    var next = _probeDeadline ?? _lastPeerActivity + _peerTimeoutMs;
     void consider(int? deadline) {
       if (deadline != null && deadline < next) next = deadline;
     }
 
     consider(_pingAt);
-    consider(_probeDeadline);
     consider(_acceptRetryAt);
     consider(_requestAt);
     if (_motionLength != 0) consider(_motionAt);
@@ -307,8 +309,7 @@ final class NetworkMidi2Session {
 
   void _tickEstablished(int nowMs) {
     final probeDeadline = _probeDeadline;
-    if ((probeDeadline != null && nowMs >= probeDeadline) ||
-        nowMs - _lastPeerActivity >= _peerTimeoutMs) {
+    if (nowMs >= (probeDeadline ?? _lastPeerActivity + _peerTimeoutMs)) {
       _beginClose(NetworkMidi2End.timeout, 0x04, nowMs);
       return;
     }
@@ -400,12 +401,19 @@ final class NetworkMidi2Session {
     if (awaitingAcceptance) {
       switch (code) {
         case NetworkMidi2Code.pending:
-          _peer = command.identity;
-          _state = NetworkMidi2State.waitingForApproval;
-          return;
         case NetworkMidi2Code.accepted:
-          _peer = command.identity;
-          _establish(nowMs);
+          final peer = command.identity;
+          if (expectedProductInstanceId != null &&
+              peer.productInstanceId != expectedProductInstanceId) {
+            _beginClose(NetworkMidi2End.unexpectedPeer, 0x01, nowMs);
+            return;
+          }
+          _peer = peer;
+          if (code == NetworkMidi2Code.accepted) {
+            _establish(nowMs);
+          } else {
+            _state = NetworkMidi2State.waitingForApproval;
+          }
           return;
         case NetworkMidi2Code.authRequired:
         case NetworkMidi2Code.userAuthRequired:

@@ -4,7 +4,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/transport/network_midi2/network_midi2_session.dart';
 import '../network_midi2_connection_state.dart';
 
 class NetworkMidi2ConnectionPanel extends ConsumerStatefulWidget {
@@ -55,34 +54,45 @@ class _NetworkMidi2ConnectionPanelState
   Widget build(BuildContext context) {
     final state = ref.watch(networkMidi2ConnectionProvider).value;
     if (state == null) return const SizedBox.shrink();
-    final session = state.session;
-    final connected = session?.state == NetworkMidi2State.established;
+    final phase = state.phase;
     final waitingForApproval =
-        state.hosting && session?.state == NetworkMidi2State.waitingForApproval;
-    final peerName = session?.peer?.name;
+        state.hosting &&
+        phase == NetworkMidi2ConnectionPhase.waitingForApproval;
+    final peerName = state.session?.peer?.name;
+    final host = state.rememberedHost;
     final address = state.lan?.address;
-    final status = switch ((
-      connected,
-      state.hosting,
-      state.localPort,
-      address,
-    )) {
-      (true, _, _, _) => 'Connected to ${peerName ?? 'peer'}',
-      (false, true, final int port, final String ip) =>
-        'Listening on $ip:$port',
-      (_, _, _, null) => 'Connect to a Wi-Fi or Ethernet network.',
-      _ when state.requested => switch (session?.end) {
-        NetworkMidi2End.declined => 'Invitation declined',
-        NetworkMidi2End.authenticationRequired =>
-          'Peer requires authentication. Configure it to accept connections without credentials.',
-        NetworkMidi2End.peerClose => 'Peer disconnected',
-        NetworkMidi2End.timeout => 'Session timed out',
-        _ when session?.state == NetworkMidi2State.waitingForApproval =>
-          'Waiting for peer approval',
-        _ => 'Waiting for peer',
-      },
-      _ => 'Local address $address',
+    final status = switch (phase) {
+      NetworkMidi2ConnectionPhase.connected =>
+        'Connected to ${peerName ?? host ?? 'peer'}',
+      NetworkMidi2ConnectionPhase.hosting =>
+        state.localPort == null
+            ? 'Starting Network MIDI host'
+            : 'Listening on $address:${state.localPort}',
+      NetworkMidi2ConnectionPhase.offline =>
+        'Connect to a Wi-Fi or Ethernet network.',
+      NetworkMidi2ConnectionPhase.lookingForHost =>
+        'Looking for ${host ?? 'the host'}',
+      NetworkMidi2ConnectionPhase.connecting =>
+        'Connecting to ${host ?? 'the host'}',
+      NetworkMidi2ConnectionPhase.waitingForApproval when state.hosting =>
+        '${peerName ?? 'A peer'} is requesting a session.',
+      NetworkMidi2ConnectionPhase.waitingForApproval =>
+        'Waiting for approval on ${host ?? 'the host'}',
+      NetworkMidi2ConnectionPhase.reconnecting =>
+        'Connection lost. Reconnecting to ${host ?? 'the host'}',
+      NetworkMidi2ConnectionPhase.declined => 'Invitation declined',
+      NetworkMidi2ConnectionPhase.authenticationRequired =>
+        'Peer requires authentication. Configure it to accept connections without credentials.',
+      NetworkMidi2ConnectionPhase.unexpectedPeer =>
+        'The host identity changed. Select the host again to connect.',
+      NetworkMidi2ConnectionPhase.disconnected when host != null =>
+        'Automatic connection to $host paused',
+      NetworkMidi2ConnectionPhase.disconnected =>
+        'Select a host to connect automatically',
     };
+    final retryOffered =
+        phase == NetworkMidi2ConnectionPhase.declined ||
+        phase == NetworkMidi2ConnectionPhase.authenticationRequired;
     final error = _validation ?? state.error;
 
     return Padding(
@@ -99,7 +109,6 @@ class _NetworkMidi2ConnectionPanelState
           if (state.advertisedInstance case final instance?)
             Text('Advertised as $instance'),
           if (waitingForApproval) ...[
-            Text('${peerName ?? 'A peer'} is requesting a session.'),
             Wrap(
               spacing: 8,
               children: [
@@ -123,12 +132,14 @@ class _NetworkMidi2ConnectionPanelState
                     ? 'IPv6 only'
                     : '${peer.addresses.first}:${peer.port}',
               ),
-              trailing: TextButton(
-                onPressed: peer.addresses.isEmpty
-                    ? null
-                    : () => _connection.connectPeer(peer),
-                child: const Text('Connect'),
-              ),
+              trailing: peer.key == state.connectedPeerKey
+                  ? const Text('Connected')
+                  : TextButton(
+                      onPressed: peer.addresses.isEmpty
+                          ? null
+                          : () => _connection.connectPeer(peer),
+                      child: const Text('Connect'),
+                    ),
             ),
           Row(
             crossAxisAlignment: CrossAxisAlignment.end,
@@ -176,6 +187,11 @@ class _NetworkMidi2ConnectionPanelState
                 TextButton(
                   onPressed: _connection.stop,
                   child: const Text('Disconnect'),
+                ),
+              if (host != null && (!state.requested || retryOffered))
+                TextButton(
+                  onPressed: _connection.resumeHost,
+                  child: Text(retryOffered ? 'Retry' : 'Resume auto-connect'),
                 ),
             ],
           ),

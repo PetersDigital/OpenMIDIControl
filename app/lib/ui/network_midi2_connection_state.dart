@@ -32,8 +32,51 @@ typedef NetworkMidi2ConnectionState = ({
   bool hosting,
   String? advertisedInstance,
   bool requested,
+  String? rememberedHost,
+  String? connectedPeerKey,
   String? error,
 });
+
+enum NetworkMidi2ConnectionPhase {
+  disconnected,
+  offline,
+  lookingForHost,
+  connecting,
+  waitingForApproval,
+  hosting,
+  connected,
+  reconnecting,
+  declined,
+  authenticationRequired,
+  unexpectedPeer,
+}
+
+extension NetworkMidi2ConnectionPhaseView on NetworkMidi2ConnectionState {
+  NetworkMidi2ConnectionPhase get phase {
+    if (lan == null) return NetworkMidi2ConnectionPhase.offline;
+    if (!requested) return NetworkMidi2ConnectionPhase.disconnected;
+    return switch (session?.state) {
+      NetworkMidi2State.established => NetworkMidi2ConnectionPhase.connected,
+      NetworkMidi2State.waitingForApproval =>
+        NetworkMidi2ConnectionPhase.waitingForApproval,
+      _ when hosting => NetworkMidi2ConnectionPhase.hosting,
+      NetworkMidi2State.inviting => NetworkMidi2ConnectionPhase.connecting,
+      NetworkMidi2State.closed ||
+      NetworkMidi2State.closing => switch (session?.end) {
+        NetworkMidi2End.timeout ||
+        NetworkMidi2End.peerClose => NetworkMidi2ConnectionPhase.reconnecting,
+        NetworkMidi2End.declined => NetworkMidi2ConnectionPhase.declined,
+        NetworkMidi2End.authenticationRequired =>
+          NetworkMidi2ConnectionPhase.authenticationRequired,
+        NetworkMidi2End.unexpectedPeer =>
+          NetworkMidi2ConnectionPhase.unexpectedPeer,
+        _ => NetworkMidi2ConnectionPhase.lookingForHost,
+      },
+      _ when localPort != null => NetworkMidi2ConnectionPhase.connecting,
+      _ => NetworkMidi2ConnectionPhase.lookingForHost,
+    };
+  }
+}
 
 final networkMidi2ControllerProvider =
     Provider<NetworkMidi2ConnectionController>((ref) {
@@ -55,6 +98,7 @@ typedef _ConnectionTarget = ({
   int? port,
   String? peerKey,
   String? productInstanceId,
+  String? name,
 });
 
 typedef _Binding = ({NetworkMidi2Lan lan, String? address, int? port});
@@ -68,24 +112,34 @@ final class NetworkMidi2ConnectionController {
       onError: (Object error) => _report(_describe(error)),
     );
     _sessionEvents = _service.watchNetworkMidiRoute().listen(_onSession);
-    _transportErrors = _service.networkMidiErrors.listen(_report);
+    _transportErrors = _service.networkMidiErrors.listen((error) {
+      _report(error);
+      _retryBinding();
+    });
+    _preferences = SharedPreferences.getInstance();
+    _restored = _restoreHost();
   }
 
   static const _channelName = 'com.petersdigital.openmidicontrol/network_midi2';
   static const _native = MethodChannel(_channelName);
   static const _events = EventChannel('${_channelName}_events');
   static const _identityKey = 'network_midi2_product_instance_v1';
+  static const _hostKey = 'network_midi2_host_v1';
   final MidiService _service;
   final _changes = StreamController<NetworkMidi2ConnectionState>.broadcast();
   final _peers = <String, NetworkMidi2Peer>{};
   late final StreamSubscription<dynamic> _nativeEvents;
   late final StreamSubscription<NetworkMidi2PortStatus?> _sessionEvents;
   late final StreamSubscription<String> _transportErrors;
+  late final Future<SharedPreferences> _preferences;
+  late final Future<void> _restored;
+  Future<void> _writes = Future.value();
   Future<void> _work = Future.value();
   Future<NetworkMidi2Identity>? _identity;
   NetworkMidi2Lan? _lan;
   NetworkMidi2PortStatus? _session;
   _ConnectionTarget? _target;
+  _ConnectionTarget? _remembered;
   _Binding? _bound;
   NetworkMidi2Lan? _discoveryLan;
   int? _localPort;
@@ -99,6 +153,8 @@ final class NetworkMidi2ConnectionController {
   bool _browseRequested = false;
   bool _background = false;
   bool _disposed = false;
+  bool _forceRebind = false;
+  Timer? _bindingRetry;
   (int?, bool)? _lockRequest;
 
   NetworkMidi2ConnectionState get state => (
@@ -110,6 +166,8 @@ final class NetworkMidi2ConnectionController {
     hosting: _target?.hosting == true,
     advertisedInstance: _instance,
     requested: _target != null,
+    rememberedHost: _remembered?.name,
+    connectedPeerKey: _connectedPeerKey,
     error: _error,
   );
 
@@ -134,14 +192,15 @@ final class NetworkMidi2ConnectionController {
     port: null,
     peerKey: null,
     productInstanceId: null,
+    name: null,
   ));
 
   Future<void> connectManual(String address, int port) async {
     final host = address.trim();
-    if (host.isEmpty || host.contains(RegExp(r'[\s/:]'))) {
+    if (!_validHost(host)) {
       throw const FormatException('Enter an IPv4 address or a host name.');
     }
-    if (port < 1 || port > 65535) {
+    if (!_validPort(port)) {
       throw const FormatException('Enter a port from 1 to 65535.');
     }
     await _setTarget((
@@ -150,10 +209,12 @@ final class NetworkMidi2ConnectionController {
       port: port,
       peerKey: null,
       productInstanceId: null,
+      name: host,
     ));
   }
 
   Future<void> connectPeer(NetworkMidi2Peer peer) async {
+    if (peer.key == _connectedPeerKey) return;
     if (peer.addresses.isEmpty) {
       throw const FormatException('This peer has no IPv4 address.');
     }
@@ -163,22 +224,110 @@ final class NetworkMidi2ConnectionController {
       port: null,
       peerKey: peer.key,
       productInstanceId: peer.productInstanceId,
+      name: peer.name,
     ));
   }
 
   Future<void> stop() => _setTarget(null);
 
+  Future<void> resumeHost() async {
+    if (_remembered case final host?) await _setTarget(host);
+  }
+
   void decideInvitation(bool approve) =>
       _service.decideNetworkMidiInvitation(approve);
 
-  Future<void> _setTarget(_ConnectionTarget? value) {
-    if (_disposed) return Future.value();
+  Future<void> _setTarget(_ConnectionTarget? value) async {
+    await _restored;
+    if (_disposed) return;
     _target = value;
+    if (value != null && !value.hosting) _remembered = value;
     _error = null;
-    // A Retry on the same address should establish a new session.
-    _bound = null;
+    _forceRebind = true;
+    _cancelBindingRetry();
     _notify();
-    return _schedule();
+    final save = _saveHost(enabled: value != null && !value.hosting);
+    await _schedule();
+    await save;
+  }
+
+  static bool _validHost(String host) =>
+      host.isNotEmpty && !host.contains(RegExp(r'[\s/:]'));
+
+  static bool _validPort(int? port) =>
+      port != null && port >= 1 && port <= 65535;
+
+  Future<void> _restoreHost() async {
+    try {
+      final prefs = await _preferences;
+      if (_disposed) return;
+      final saved = prefs.get(_hostKey);
+      if (saved is! List ||
+          saved.isEmpty ||
+          saved.any((item) => item is! String)) {
+        return;
+      }
+      final enabled = saved.first;
+      if (enabled != 'on' && enabled != 'paused') return;
+      _remembered = switch (saved) {
+        [_, 'peer', final key, final product, final name]
+            when key.isNotEmpty && name.isNotEmpty =>
+          (
+            hosting: false,
+            host: null,
+            port: null,
+            peerKey: key,
+            productInstanceId: product.isEmpty ? null : product,
+            name: name,
+          ),
+        [_, 'address', final host, final port]
+            when _validHost(host) && _validPort(int.tryParse(port)) =>
+          (
+            hosting: false,
+            host: host,
+            port: int.parse(port),
+            peerKey: null,
+            productInstanceId: null,
+            name: host,
+          ),
+        _ => null,
+      };
+      if (enabled == 'on') {
+        _target = _remembered;
+        unawaited(_schedule());
+      }
+      _notify();
+    } on Object {
+      _report('Could not load the remembered Network MIDI host.');
+    }
+  }
+
+  Future<void> _saveHost({required bool enabled}) {
+    final host = _remembered;
+    if (host == null) return Future.value();
+    final saved = [
+      enabled ? 'on' : 'paused',
+      if (host.peerKey case final key?) ...[
+        'peer',
+        key,
+        host.productInstanceId ?? '',
+        host.name!,
+      ] else ...[
+        'address',
+        host.host!,
+        host.port.toString(),
+      ],
+    ];
+    return _writes = _writes.then((_) async {
+      try {
+        final prefs = await _preferences;
+        if (!await prefs.setStringList(_hostKey, saved)) {
+          _report('Could not save the remembered Network MIDI host.');
+        }
+      } on Object {
+        _report('Could not save the remembered Network MIDI host.');
+      }
+    });
   }
 
   Future<void> _schedule() {
@@ -189,11 +338,34 @@ final class NetworkMidi2ConnectionController {
       try {
         await _reconcile(revision);
       } on Object catch (error) {
-        if (_current(revision)) _report(_describe(error));
+        if (_current(revision)) {
+          _report(_describe(error));
+          _retryBinding();
+        }
       }
     });
     _work = next;
     return next;
+  }
+
+  void _retryBinding() {
+    if (_disposed ||
+        _background ||
+        _lan == null ||
+        _target?.hosting != false ||
+        _bindingRetry != null) {
+      return;
+    }
+    _bindingRetry = Timer(const Duration(seconds: 5), () {
+      _bindingRetry = null;
+      _forceRebind = true;
+      unawaited(_schedule());
+    });
+  }
+
+  void _cancelBindingRetry() {
+    _bindingRetry?.cancel();
+    _bindingRetry = null;
   }
 
   bool _current(int revision) => !_disposed && revision == _revision;
@@ -225,6 +397,12 @@ final class NetworkMidi2ConnectionController {
       }
     }
     if (!_current(revision)) return;
+    if (_forceRebind) {
+      _forceRebind = false;
+      await _closeBinding();
+      if (!_current(revision)) return;
+    }
+    if (_background && _retainsClientSession) return;
     if (_background || lan == null || target == null) {
       await _closeBinding();
       return;
@@ -270,6 +448,7 @@ final class NetworkMidi2ConnectionController {
     if (!_current(revision)) return;
     if (!target.hosting && address == null) {
       _report('The host could not be resolved to an IPv4 address.');
+      _retryBinding();
       return;
     }
     _bound = desired;
@@ -281,7 +460,7 @@ final class NetworkMidi2ConnectionController {
         bindPort: 0,
         remoteHost: address,
         remotePort: port,
-      ));
+      ), expectedProductInstanceId: target.productInstanceId);
       if (!_current(revision)) {
         await _closeBinding();
         return;
@@ -289,6 +468,7 @@ final class NetworkMidi2ConnectionController {
       if (target.hosting && _localPort != null) {
         await _advertise(lan, _localPort!);
       }
+      _cancelBindingRetry();
       _refreshHost = false;
       _notify();
     } on Object {
@@ -298,15 +478,43 @@ final class NetworkMidi2ConnectionController {
   }
 
   NetworkMidi2Peer? _selectedPeer(_ConnectionTarget target) {
-    if (target.peerKey == null) return null;
-    return _peers[target.peerKey] ??
-        _peers.values
-            .where(
-              (peer) =>
-                  target.productInstanceId != null &&
-                  peer.productInstanceId == target.productInstanceId,
-            )
-            .firstOrNull;
+    final named = _peers[target.peerKey];
+    final product = target.productInstanceId;
+    if (product == null) return named;
+    if (named?.productInstanceId == product) return named;
+    final matches = _peers.values.where(
+      (peer) => peer.productInstanceId == product,
+    );
+    return matches.take(2).length == 1 ? matches.first : null;
+  }
+
+  bool get _retainsClientSession =>
+      !_forceRebind &&
+      _target?.hosting == false &&
+      _bound != null &&
+      _bound?.lan == _lan &&
+      _session?.state == NetworkMidi2State.established;
+
+  String? get _connectedPeerKey {
+    if (!_retainsClientSession) return null;
+    final binding = _bound!;
+    final target = _target!;
+    final product = _session?.peer?.productInstanceId;
+    final selected = _selectedPeer(target);
+    if (selected != null &&
+        selected.port == binding.port &&
+        selected.addresses.contains(binding.address)) {
+      return selected.key;
+    }
+    final matches = _peers.values.where(
+      (peer) =>
+          peer.port == binding.port &&
+          (peer.addresses.contains(binding.address) ||
+              (product != null &&
+                  product.isNotEmpty &&
+                  peer.productInstanceId == product)),
+    );
+    return matches.take(2).length == 1 ? matches.first.key : null;
   }
 
   Future<void> _advertise(NetworkMidi2Lan lan, int port) async {
@@ -330,6 +538,7 @@ final class NetworkMidi2ConnectionController {
     _advertising = false;
     _bound = null;
     _localPort = null;
+    _session = null;
     _instance = null;
     _setLock(false);
     try {
@@ -347,6 +556,7 @@ final class NetworkMidi2ConnectionController {
     final hadSocket = _bound != null || _localPort != null;
     _bound = null;
     _localPort = null;
+    _session = null;
     _instance = null;
     _advertising = false;
     _advertisement++;
@@ -381,6 +591,7 @@ final class NetworkMidi2ConnectionController {
               )
             : null;
         if (_lan == next) return;
+        _cancelBindingRetry();
         _loseNativeBinding();
         _lan = next;
         _peers.clear();
@@ -389,20 +600,29 @@ final class NetworkMidi2ConnectionController {
         unawaited(_schedule());
       case 'lifecycle':
         switch (event['state']) {
+          case 'inactive':
+            if (_retainsClientSession) _service.suspendNetworkMidi();
           case 'background':
             _background = true;
-            _loseNativeBinding();
+            _cancelBindingRetry();
+            if (_retainsClientSession) {
+              // A BYE removes the Windows endpoint that the DAW has open.
+              _service.suspendNetworkMidi();
+              _setLock(false);
+            } else {
+              _loseNativeBinding();
+            }
             _discoveryLan = null;
             _browsing = false;
             _peers.clear();
             unawaited(_schedule());
           case 'foreground':
-            if (_background) {
-              _background = false;
-              unawaited(_schedule());
-            } else {
-              _service.probeNetworkMidi();
-            }
+            final wasBackground = _background;
+            _background = false;
+            final retained = _retainsClientSession;
+            if (!wasBackground || retained) _service.probeNetworkMidi();
+            if (retained) _setLock(true);
+            if (wasBackground) unawaited(_schedule());
         }
       case 'discovery':
         _browsing = event['active'] == true;
@@ -422,12 +642,9 @@ final class NetworkMidi2ConnectionController {
         if (next.port == _localPort && next.addresses.contains(_lan?.address)) {
           return;
         }
-        _peers[key] = next;
-        if (_target case final target? when _selectedPeer(target)?.key == key) {
-          unawaited(_schedule());
-        }
+        _updatePeer(key, next);
       case 'peerLost':
-        _peers.remove(event['key']);
+        _updatePeer(event['key'] as String, null);
       case 'advertisement':
         if (event['request'] == _advertisement) {
           _instance = event['instance'] as String?;
@@ -450,17 +667,45 @@ final class NetworkMidi2ConnectionController {
     _notify();
   }
 
+  void _updatePeer(String key, NetworkMidi2Peer? peer) {
+    final target = _target;
+    final previous = target == null ? null : _selectedPeer(target);
+    if (peer == null) {
+      _peers.remove(key);
+    } else {
+      _peers[key] = peer;
+    }
+    final next = target == null ? null : _selectedPeer(target);
+    if (next != null &&
+        (next.addresses.firstOrNull != previous?.addresses.firstOrNull ||
+            next.port != previous?.port)) {
+      unawaited(_schedule());
+    }
+  }
+
   void _onSession(NetworkMidi2PortStatus? status) {
     if (_disposed) return;
     _session = status;
+    if (_background && _bound != null && !_retainsClientSession) {
+      _loseNativeBinding();
+      unawaited(_schedule());
+      _notify();
+      return;
+    }
     final active =
         status?.state == NetworkMidi2State.established &&
+        _bound != null &&
         _bound?.lan == _lan &&
         !_background;
     _setLock(active);
+    if (active) {
+      _error = null;
+      _cancelBindingRetry();
+    }
     if (_target?.hosting == true &&
         status?.state == NetworkMidi2State.closed &&
-        status?.end == NetworkMidi2End.timeout) {
+        (status?.end == NetworkMidi2End.timeout ||
+            status?.end == NetworkMidi2End.peerClose)) {
       _refreshHost = true;
       unawaited(_schedule());
     }
@@ -505,6 +750,7 @@ final class NetworkMidi2ConnectionController {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _cancelBindingRetry();
     unawaited(_nativeEvents.cancel());
     unawaited(_sessionEvents.cancel());
     unawaited(_transportErrors.cancel());

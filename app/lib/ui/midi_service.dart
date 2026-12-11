@@ -239,9 +239,15 @@ class MidiService {
   Stream<NetworkMidi2PortStatus?> watchNetworkMidiRoute() =>
       _networkRoute.watchStatus();
   Stream<String> get networkMidiErrors => _networkRoute.errors;
-  Future<int?> openNetworkMidi(NetworkMidi2PortConfig config) {
+  Future<int?> openNetworkMidi(
+    NetworkMidi2PortConfig config, {
+    String? expectedProductInstanceId,
+  }) {
     if (_networkSurface) stopMcuSession();
-    return _networkRoute.open(config);
+    return _networkRoute.open(
+      config,
+      expectedProductInstanceId: expectedProductInstanceId,
+    );
   }
 
   Future<void> closeNetworkMidi() {
@@ -252,6 +258,7 @@ class MidiService {
   void decideNetworkMidiInvitation(bool approve) =>
       _networkRoute.decide(approve);
   void probeNetworkMidi() => _networkRoute.probe();
+  void suspendNetworkMidi() => _networkRoute.suspend();
 
   Future<void> setRouteBindings(MidiRouteBindings bindings) async {
     if (_isDisposed || _bindings == bindings) return;

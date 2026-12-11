@@ -102,7 +102,10 @@ final class NetworkMidi2Port {
   late final int _localPort;
   Stream<NetworkMidi2PortEvent> get events => _events.stream;
 
-  static Future<NetworkMidi2Port> open(NetworkMidi2PortConfig config) async {
+  static Future<NetworkMidi2Port> open(
+    NetworkMidi2PortConfig config, {
+    String? expectedProductInstanceId,
+  }) async {
     final port = NetworkMidi2Port._();
     // A worker can report a bind failure before Isolate.spawn returns.
     port._ready.future.ignore();
@@ -110,7 +113,7 @@ final class NetworkMidi2Port {
     try {
       port._isolate = await Isolate.spawn(
         _runNetworkMidi2Port,
-        (port._receive.sendPort, config),
+        (port._receive.sendPort, config, expectedProductInstanceId),
         onExit: port._receive.sendPort,
         debugName: 'NetworkMidi2Port',
       );
@@ -167,6 +170,8 @@ final class NetworkMidi2Port {
 
   void probe(int generation) => _commands?.send((generation, 'probe'));
 
+  void suspend(int generation) => _commands?.send((generation, 'suspend'));
+
   Future<void> close() => _closeFuture ??= _close();
 
   Future<void> _close() async {
@@ -185,9 +190,9 @@ final class NetworkMidi2Port {
 
 @pragma('vm:entry-point')
 Future<void> _runNetworkMidi2Port(
-  (SendPort, NetworkMidi2PortConfig) args,
+  (SendPort, NetworkMidi2PortConfig, String?) args,
 ) async {
-  final (output, config) = args;
+  final (output, config, expectedProductInstanceId) = args;
   try {
     final bind = InternetAddress.tryParse(config.bindAddress);
     if (bind == null || bind.type != InternetAddressType.IPv4) {
@@ -217,7 +222,14 @@ Future<void> _runNetworkMidi2Port(
       identity: midiCiBuildIdentity(),
     );
     final socket = await RawDatagramSocket.bind(bind, config.bindPort);
-    _Worker(output, config, socket, responder, remote).start();
+    _Worker(
+      output,
+      config,
+      socket,
+      responder,
+      remote,
+      expectedProductInstanceId,
+    ).start();
   } catch (error) {
     output.send(NetworkMidi2PortFailed(error.toString()));
   }
@@ -230,6 +242,7 @@ final class _Worker {
     this.socket,
     this.responder,
     this.clientAddress,
+    this.expectedProductInstanceId,
   );
 
   final SendPort output;
@@ -237,6 +250,7 @@ final class _Worker {
   final RawDatagramSocket socket;
   final UmpEndpointResponder responder;
   final InternetAddress? clientAddress;
+  final String? expectedProductInstanceId;
   final _clock = Stopwatch()..start();
   final _commands = ReceivePort();
   final _udpQueue = Queue<Uint8List>();
@@ -253,11 +267,13 @@ final class _Worker {
   int _generation = 0;
   int _incomingLength = 0;
   int? _reconnectAt;
+  int _reconnectDelayMs = 1000;
   int? _shutdownAt;
   Timer? _timer;
   NetworkMidi2PortStatus? _published;
   bool _closing = false;
   bool _finished = false;
+  bool _suspended = false;
   bool _reset = false;
 
   void start() {
@@ -287,6 +303,7 @@ final class _Worker {
           ? NetworkMidi2Role.client
           : NetworkMidi2Role.host,
       identity: config.identity,
+      expectedProductInstanceId: expectedProductInstanceId,
       sendDatagram: _sendUdp,
       onUmpWords: _onWords,
       onReset: () {
@@ -306,7 +323,7 @@ final class _Worker {
     switch (message) {
       case 'close':
         _closing = true;
-        if (session == null) {
+        if (session == null || _suspended) {
           _finish();
         } else {
           final now = _clock.elapsedMilliseconds;
@@ -321,7 +338,20 @@ final class _Worker {
               session?.role == NetworkMidi2Role.host:
         session!.decideInvitation(approve, _clock.elapsedMilliseconds);
       case (final int generation, 'probe') when generation == _generation:
+        if (_suspended) {
+          _suspended = false;
+          socket.readEventsEnabled = true;
+          socket.writeEventsEnabled = _udpQueue.isNotEmpty;
+        }
         session?.probeReachability(_clock.elapsedMilliseconds);
+      case (final int generation, 'suspend')
+          when generation == _generation &&
+              session?.state == NetworkMidi2State.established:
+        // Android can revoke UDP I/O while the app is away. Dart closes the
+        // socket on a send error, so hold the descriptor without doing I/O.
+        _suspended = true;
+        socket.readEventsEnabled = false;
+        socket.writeEventsEnabled = false;
       case (final int generation, final TransferableTypedData data)
           when generation == _generation &&
               session?.state == NetworkMidi2State.established:
@@ -382,6 +412,7 @@ final class _Worker {
   }
 
   void _onSocket(RawSocketEvent event) {
+    if (_suspended && event != RawSocketEvent.closed) return;
     if (event == RawSocketEvent.read) {
       // Drain a bounded batch to let pending button releases and timers run.
       for (var count = 0; count < 32; count++) {
@@ -480,6 +511,7 @@ final class _Worker {
       }
       _restoreGates(_clock.elapsedMilliseconds);
       _lastPeer = session.peer;
+      _reconnectDelayMs = 1000;
       _reset = false;
       _initiator = UmpEndpointSession(_generation);
       _streamReplies.add(UmpEndpointSession.discovery);
@@ -520,20 +552,22 @@ final class _Worker {
         _shutdownAt = _clock.elapsedMilliseconds + 100;
       }
     } else if (clientAddress != null &&
-        session.end == NetworkMidi2End.timeout) {
-      _reconnectAt = _clock.elapsedMilliseconds + 1000;
+        (session.end == NetworkMidi2End.timeout ||
+            session.end == NetworkMidi2End.peerClose)) {
+      _reconnectAt = _clock.elapsedMilliseconds + _reconnectDelayMs;
+      _reconnectDelayMs = (_reconnectDelayMs * 2).clamp(1000, 8000);
     }
   }
 
   bool _tryUdp(Uint8List data) => socket.send(data, _address!, _port!) != 0;
 
   void _sendUdp(Uint8List data) {
-    if (_udpQueue.isEmpty && _tryUdp(data)) return;
+    if (!_suspended && _udpQueue.isEmpty && _tryUdp(data)) return;
     if (_udpQueue.length >= 32) {
       throw StateError('Network MIDI UDP send queue is full');
     }
     _udpQueue.add(Uint8List.fromList(data));
-    socket.writeEventsEnabled = true;
+    if (!_suspended) socket.writeEventsEnabled = true;
   }
 
   void _run(void Function() action) {
@@ -551,6 +585,7 @@ final class _Worker {
 
   void _schedule() {
     _timer?.cancel();
+    if (_suspended) return;
     final deadline = _session?.nextWakeMs ?? _reconnectAt ?? _shutdownAt;
     if (deadline == null) return;
     final delay = deadline - _clock.elapsedMilliseconds;

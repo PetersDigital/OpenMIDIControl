@@ -54,14 +54,20 @@ final class NetworkMidi2Route extends MidiPortBackend {
     listener.addSync(_status);
   });
 
-  Future<int?> open(NetworkMidi2PortConfig config) {
+  Future<int?> open(
+    NetworkMidi2PortConfig config, {
+    String? expectedProductInstanceId,
+  }) {
     if (_disposed) return Future.value(null);
     final request = ++_request;
     final operation = _opening.then((_) async {
       if (_disposed || request != _request) return null;
       await _closePort();
       if (_disposed || request != _request) return null;
-      final port = await NetworkMidi2Port.open(config);
+      final port = await NetworkMidi2Port.open(
+        config,
+        expectedProductInstanceId: expectedProductInstanceId,
+      );
       if (_disposed || request != _request) {
         await port.close();
         return null;
@@ -109,6 +115,11 @@ final class NetworkMidi2Route extends MidiPortBackend {
   void probe() {
     final generation = _status?.generation;
     if (generation != null) _port?.probe(generation);
+  }
+
+  void suspend() {
+    final generation = _status?.generation;
+    if (generation != null) _port?.suspend(generation);
   }
 
   void _receive(NetworkMidi2Port port, NetworkMidi2PortEvent event) {

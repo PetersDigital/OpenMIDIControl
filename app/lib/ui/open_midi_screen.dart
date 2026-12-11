@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/models/action_payload.dart';
+import '../core/models/midi_route_bindings.dart';
 import '../core/protocol/mcu/mcu_codec.dart';
 import 'global_ui_scale_state.dart';
 import 'header_transport_state.dart';
@@ -24,6 +25,7 @@ import 'midi_settings_state.dart'
         mcuSessionStatusProvider,
         midiRouteBindingsProvider,
         midiRouteStatusProvider;
+import 'network_midi2_connection_state.dart';
 import 'performance_ticker_mixin.dart';
 import 'layout_document_state.dart';
 import 'settings_screen.dart';
@@ -1017,12 +1019,63 @@ class _DynamicConnectionIslandState
     final mcuStatus = surface == 'MCU'
         ? ref.watch(mcuSessionStatusProvider).value
         : null;
-    final connectionText = route == null
+    final bindings = ref.watch(midiRouteBindingsProvider).value;
+    final networkPhase = Platform.isAndroid
+        ? ref.watch(_islandNetworkPhase)
+        : NetworkMidi2ConnectionPhase.disconnected;
+    if (Platform.isAndroid) {
+      ref.listen(_islandNetworkPhase, (previous, next) {
+        if (previous == NetworkMidi2ConnectionPhase.connected ||
+            next == NetworkMidi2ConnectionPhase.connected ||
+            next == NetworkMidi2ConnectionPhase.waitingForApproval) {
+          _expandTemporarily();
+        }
+      });
+    }
+    final networkGeneric = bindings?.generic == GenericMidiRoute.network;
+    final networkSurface = bindings?.surface == McuSurfaceRoute.network;
+    final approval =
+        networkPhase == NetworkMidi2ConnectionPhase.waitingForApproval;
+    final wiredLabel = switch (midiStatus) {
+      MidiStatus.usbActive || MidiStatus.usbHostConnected => 'USB',
+      MidiStatus.connected => 'Wired',
+      _ => 'Wired offline',
+    };
+    final networkLabel = switch (networkPhase) {
+      NetworkMidi2ConnectionPhase.connected => 'Network',
+      NetworkMidi2ConnectionPhase.connecting => 'Network connecting',
+      NetworkMidi2ConnectionPhase.waitingForApproval => 'Network approval',
+      NetworkMidi2ConnectionPhase.lookingForHost => 'Network searching',
+      NetworkMidi2ConnectionPhase.reconnecting => 'Network retrying',
+      NetworkMidi2ConnectionPhase.hosting => 'Network listening',
+      NetworkMidi2ConnectionPhase.declined => 'Network declined',
+      NetworkMidi2ConnectionPhase.authenticationRequired =>
+        'Network auth required',
+      NetworkMidi2ConnectionPhase.unexpectedPeer => 'Network host changed',
+      _ => 'Network offline',
+    };
+    final splitRouteText = [
+      'Generic ${networkGeneric ? networkLabel : wiredLabel}',
+      if (networkSurface || surface == 'MCU')
+        'MCU ${networkSurface ? networkLabel : wiredLabel}'
+      else if (approval)
+        networkLabel,
+    ].join(' · ');
+    final connectionText = networkGeneric || networkSurface || approval
+        ? splitRouteText
+        : route == null
         ? statusText
         : '$surface · ${route.protocol.label}'
               '${route.isUmp ? ' UMP' : ''} · ${route.transport}'
               '${mcuStatus == McuSessionStatus.awaitingFeedback ? ' · Waiting for host' : ''}';
 
+    final indicatorColor = switch (networkPhase) {
+      NetworkMidi2ConnectionPhase.waitingForApproval => const Color(0xFFFFCA28),
+      NetworkMidi2ConnectionPhase.connected
+          when networkGeneric || networkSurface =>
+        const Color(0xFF66BB6A),
+      _ => statusColor,
+    };
     return ConfigGestureWrapper(
       key: const ValueKey('connection_status_island'),
       id: 'connection_status_island',
@@ -1051,7 +1104,7 @@ class _DynamicConnectionIslandState
               color: const Color(0xFF1E2024),
               borderRadius: BorderRadius.circular(18),
               border: Border.all(
-                color: statusColor.withValues(alpha: 0.3),
+                color: indicatorColor.withValues(alpha: 0.3),
                 width: 1.5,
               ),
             ),
@@ -1077,7 +1130,7 @@ class _DynamicConnectionIslandState
                           width: 12,
                           height: 12,
                           decoration: BoxDecoration(
-                            color: statusColor,
+                            color: indicatorColor,
                             shape: BoxShape.circle,
                           ),
                         ),
@@ -1110,7 +1163,7 @@ class _DynamicConnectionIslandState
                                   Text(
                                     connectionText,
                                     style: AppText.system(
-                                      color: statusColor,
+                                      color: indicatorColor,
                                       fontSize: 11,
                                       fontWeight: FontWeight.bold,
                                       letterSpacing: 0.5,
@@ -1120,7 +1173,9 @@ class _DynamicConnectionIslandState
                                   const SizedBox(width: 8),
                                   Icon(
                                     Icons.settings_ethernet,
-                                    color: statusColor.withValues(alpha: 0.7),
+                                    color: indicatorColor.withValues(
+                                      alpha: 0.7,
+                                    ),
                                     size: 16,
                                   ),
                                 ],
@@ -1140,6 +1195,14 @@ class _DynamicConnectionIslandState
     );
   }
 }
+
+final _islandNetworkPhase = Provider.autoDispose<NetworkMidi2ConnectionPhase>(
+  (ref) =>
+      ref.watch(
+        networkMidi2ConnectionProvider.select((value) => value.value?.phase),
+      ) ??
+      NetworkMidi2ConnectionPhase.disconnected,
+);
 
 class _GridButton extends ConsumerStatefulWidget {
   final HeaderTransportRole role;
