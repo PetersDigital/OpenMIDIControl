@@ -15,13 +15,19 @@ final class _BenchMidiService extends MidiService {
   _BenchMidiService() : super(useBackgroundWorker: false);
 
   final opened = <NetworkMidi2PortConfig>[];
+  final expectedProducts = <String?>[];
   final statuses = StreamController<NetworkMidi2PortStatus?>.broadcast();
   int closes = 0;
   int probes = 0;
+  int suspends = 0;
 
   @override
-  Future<int?> openNetworkMidi(NetworkMidi2PortConfig config) async {
+  Future<int?> openNetworkMidi(
+    NetworkMidi2PortConfig config, {
+    String? expectedProductInstanceId,
+  }) async {
     opened.add(config);
+    expectedProducts.add(expectedProductInstanceId);
     return 55040 + opened.length;
   }
 
@@ -36,6 +42,9 @@ final class _BenchMidiService extends MidiService {
 
   @override
   void probeNetworkMidi() => probes++;
+
+  @override
+  void suspendNetworkMidi() => suspends++;
 
   @override
   void dispose() {
@@ -58,6 +67,7 @@ void main() {
   late NetworkMidi2ConnectionController connection;
   late List<MethodCall> calls;
   late StreamController<MethodCall> observed;
+  late Completer<void> listening;
 
   Future<MethodCall> nextCall(
     String name, [
@@ -81,11 +91,37 @@ void main() {
     await ready;
   }
 
+  Future<void> restart() async {
+    connection.dispose();
+    await Future<void>.delayed(Duration.zero);
+    await (await SharedPreferences.getInstance()).reload();
+    listening = Completer<void>();
+    connection = NetworkMidi2ConnectionController(service);
+    await listening.future;
+    await initialLan();
+  }
+
+  void advertise({
+    required String key,
+    required String product,
+    String address = '192.0.2.20',
+    int port = 55040,
+  }) {
+    platform.success({
+      'type': 'peer',
+      'key': key,
+      'name': 'Studio',
+      'productInstanceId': product,
+      'addresses': [address],
+      'port': port,
+    });
+  }
+
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     calls = [];
     observed = StreamController<MethodCall>.broadcast();
-    final listening = Completer<void>();
+    listening = Completer<void>();
     messenger.setMockStreamHandler(
       events,
       MockStreamHandler.inline(
@@ -208,16 +244,19 @@ void main() {
       connection.setBrowsing(true);
       expect((await browse).arguments, {'networkId': 1});
       final listed = see((state) => state.peers.isNotEmpty);
-      platform.success({
-        'type': 'peer',
-        'key': 'studio',
-        'name': 'Studio',
-        'productInstanceId': 'peer-id',
-        'addresses': ['192.0.2.20'],
-        'port': 55040,
-      });
+      advertise(key: 'studio', product: 'peer-id');
       await connection.connectPeer((await listed).peers.single);
       expect(service.opened.single.remoteHost, '192.0.2.20');
+      expect(connection.state.connectedPeerKey, isNull);
+      final connected = see((state) => state.connectedPeerKey == 'studio');
+      service.statuses.add((
+        generation: 1,
+        state: NetworkMidi2State.established,
+        peer: (name: 'Studio', productInstanceId: 'peer-id'),
+        end: null,
+      ));
+      await connection.connectPeer((await connected).peers.single);
+      expect(service.opened, hasLength(1));
       final lost = see((state) => state.peers.isEmpty);
       platform.success({'type': 'peerLost', 'key': 'studio'});
       await lost;
@@ -225,17 +264,130 @@ void main() {
       expect(service.closes, 0);
 
       final reconnected = see((state) => state.localPort == 55042);
-      platform.success({
-        'type': 'peer',
-        'key': 'studio-renamed',
-        'name': 'Studio',
-        'productInstanceId': 'peer-id',
-        'addresses': ['192.0.2.21'],
-        'port': 55042,
-      });
+      advertise(
+        key: 'studio-renamed',
+        product: 'peer-id',
+        address: '192.0.2.21',
+        port: 55042,
+      );
       await reconnected;
       expect(service.opened.last.remoteHost, '192.0.2.21');
       expect(service.opened.last.remotePort, 55042);
+    },
+  );
+
+  test('retains a live client on the same LAN while the app is away', () async {
+    await initialLan();
+    await connection.connectManual('192.0.2.20', 55040);
+    final connected = see(
+      (state) => state.phase == NetworkMidi2ConnectionPhase.connected,
+    );
+    service.statuses.add((
+      generation: 1,
+      state: NetworkMidi2State.established,
+      peer: (name: 'Studio', productInstanceId: 'peer-id'),
+      end: null,
+    ));
+    await connected;
+    final unlocked = nextCall(
+      'setSessionActive',
+      (call) => call.arguments['active'] == false,
+    );
+    platform.success({'type': 'lifecycle', 'state': 'background'});
+    await unlocked;
+    expect(service.closes, 0);
+    expect(service.suspends, 1);
+
+    final relocked = nextCall(
+      'setSessionActive',
+      (call) => call.arguments['active'] == true,
+    );
+    platform.success({'type': 'lifecycle', 'state': 'foreground'});
+    await relocked;
+    expect(service.probes, 1);
+    expect(service.opened, hasLength(1));
+    expect(connection.state.localPort, 55041);
+
+    platform.success({'type': 'lifecycle', 'state': 'background'});
+    await Future<void>.delayed(Duration.zero);
+    final unbound = see((state) => state.localPort == null);
+    service.statuses.add((
+      generation: 1,
+      state: NetworkMidi2State.closed,
+      peer: null,
+      end: NetworkMidi2End.timeout,
+    ));
+    await unbound;
+    expect(service.closes, 1);
+    expect(service.opened, hasLength(1));
+
+    final reconnected = see((state) => state.localPort == 55042);
+    platform.success({'type': 'lifecycle', 'state': 'foreground'});
+    await reconnected;
+  });
+
+  test(
+    'rediscovers the remembered host on startup and after LAN loss',
+    () async {
+      await initialLan();
+      final listed = see((state) => state.peers.isNotEmpty);
+      advertise(key: 'studio', product: 'peer-id');
+      await connection.connectPeer((await listed).peers.single);
+      expect(service.expectedProducts.single, 'peer-id');
+
+      await restart();
+      expect(connection.state.rememberedHost, 'Studio');
+      expect(connection.state.requested, isTrue);
+      final impostor = see((state) => state.peers.isNotEmpty);
+      advertise(key: 'studio', product: 'different-id');
+      await impostor;
+      expect(service.opened, hasLength(1));
+
+      final rebound = see((state) => state.localPort == 55042);
+      advertise(
+        key: 'studio-renamed',
+        product: 'peer-id',
+        address: '192.0.2.21',
+        port: 55042,
+      );
+      await rebound;
+      expect(service.opened.last.remoteHost, '192.0.2.21');
+      expect(service.opened.last.remotePort, 55042);
+
+      final offline = see(
+        (state) => state.phase == NetworkMidi2ConnectionPhase.offline,
+      );
+      platform.success({'type': 'lan', 'lan': null});
+      await offline;
+      final browsing = nextCall('startDiscovery');
+      lan(2, '192.0.2.11');
+      await browsing;
+      expect(service.opened, hasLength(2));
+      final recovered = see((state) => state.localPort == 55043);
+      advertise(key: 'studio', product: 'peer-id', address: '192.0.2.23');
+      await recovered;
+      expect(service.opened.last.bindAddress, '192.0.2.11');
+      expect(service.opened.last.remoteHost, '192.0.2.23');
+    },
+  );
+
+  test(
+    'Disconnect persists a pause and Resume restores a manual host',
+    () async {
+      await initialLan();
+      await connection.connectManual('studio.local', 55040);
+      await connection.stop();
+      await restart();
+      expect(connection.state.rememberedHost, 'studio.local');
+      expect(connection.state.requested, isFalse);
+      expect(service.opened, hasLength(1));
+
+      await connection.resumeHost();
+      expect(service.opened.last.remoteHost, '192.0.2.20');
+      await restart();
+      await see((state) => state.localPort == 55043);
+      expect(service.opened.last.remotePort, 55040);
+      expect(connection.state.requested, isTrue);
     },
   );
 }

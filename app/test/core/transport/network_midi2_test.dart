@@ -52,11 +52,16 @@ List<int> _umpWords(NetworkMidi2Command command) => [
 ];
 
 class _Peer {
-  _Peer(NetworkMidi2Role role, {bool requireApproval = false}) {
+  _Peer(
+    NetworkMidi2Role role, {
+    bool requireApproval = false,
+    String? expectedProductInstanceId,
+  }) {
     session = NetworkMidi2Session(
       role: role,
       identity: role == NetworkMidi2Role.client ? _client : _host,
       requireApproval: requireApproval,
+      expectedProductInstanceId: expectedProductInstanceId,
       sendDatagram: (data) => sent.add(Uint8List.fromList(data)),
       onUmpWords: received.add,
       onReset: () => resets++,
@@ -214,6 +219,26 @@ void main() {
       expect(authPeer.session.end, NetworkMidi2End.authenticationRequired);
       expect(authPeer.last.code, NetworkMidi2Code.bye);
       expect(authPeer.last.reason, 0x80);
+    });
+
+    test('a discovered identity gates Pending and Accepted replies', () {
+      for (final requireApproval in [true, false]) {
+        final host = _Peer(
+          NetworkMidi2Role.host,
+          requireApproval: requireApproval,
+        );
+        final client = _Peer(
+          NetworkMidi2Role.client,
+          expectedProductInstanceId: 'another-host',
+        );
+        client.session.start(0);
+        client.deliverTo(host, 0);
+        host.deliverTo(client, 0);
+        expect(client.session.state, NetworkMidi2State.closing);
+        expect(client.session.end, NetworkMidi2End.unexpectedPeer);
+        expect(client.last.code, NetworkMidi2Code.bye);
+        expect(client.session.peer, isNull);
+      }
     });
 
     test('host repeats a lost Accepted reply after user approval', () {
@@ -445,12 +470,15 @@ void main() {
         expect(peer.session.end, NetworkMidi2End.timeout);
 
         final responding = _connected().client;
-        responding.session.probeReachability(20);
+        // Even after the old idle deadline, give the resumed probe its window.
+        responding.session.probeReachability(15000);
+        responding.session.tick(15001);
+        expect(responding.session.state, NetworkMidi2State.established);
         responding.session.receive(
           _datagram(NetworkMidi2Code.pong, 0, [responding.last.wordAt(0)]),
-          50,
+          15050,
         );
-        responding.session.tick(1020);
+        responding.session.tick(16000);
         expect(responding.session.state, NetworkMidi2State.established);
       },
     );

@@ -21,11 +21,15 @@ const _surface = (name: 'OMC Surface', productInstanceId: 'omc-surface-test');
 const _peer = (name: 'DAW Peer', productInstanceId: 'daw-peer-test');
 const _timeout = Duration(seconds: 5);
 
-NetworkMidi2PortConfig _config({int? connectPort, int group = 0}) => (
+NetworkMidi2PortConfig _config({
+  int? connectPort,
+  int group = 0,
+  int bindPort = 0,
+}) => (
   identity: connectPort == null ? _surface : _peer,
   group: group,
   bindAddress: '127.0.0.1',
-  bindPort: 0,
+  bindPort: bindPort,
   remoteHost: connectPort == null ? null : '127.0.0.1',
   remotePort: connectPort,
 );
@@ -153,6 +157,57 @@ void main() {
     messenger.setMockMethodCallHandler(nativeChannel, null);
     messenger.setMockStreamHandler(eventsChannel, null);
   });
+
+  test(
+    'client reconnects on the same socket after the host sends BYE',
+    () async {
+      final localPort = (await service.openNetworkMidi(_config()))!;
+      final client = await NetworkMidi2Port.open(
+        _config(connectPort: localPort),
+        expectedProductInstanceId: _surface.productInstanceId,
+      );
+      final events = StreamIterator(client.events);
+      addTearDown(() async {
+        await events.cancel();
+        await client.close();
+      });
+
+      Future<NetworkMidi2PortStatus> waitFor(NetworkMidi2State wanted) async {
+        while (await events.moveNext().timeout(_timeout)) {
+          if (events.current case NetworkMidi2PortChanged(
+            :final status,
+          ) when status.state == wanted) {
+            return status;
+          }
+        }
+        throw StateError('The client exited while waiting for $wanted');
+      }
+
+      Future<void> approve() async {
+        await service
+            .watchNetworkMidiRoute()
+            .firstWhere(
+              (status) => status?.state == NetworkMidi2State.waitingForApproval,
+            )
+            .timeout(_timeout);
+        service.decideNetworkMidiInvitation(true);
+      }
+
+      await approve();
+      final first = await waitFor(NetworkMidi2State.established);
+      await service.closeNetworkMidi();
+      expect(
+        (await waitFor(NetworkMidi2State.closed)).end,
+        NetworkMidi2End.peerClose,
+      );
+
+      await service.openNetworkMidi(_config(bindPort: localPort));
+      await approve();
+      final second = await waitFor(NetworkMidi2State.established);
+      expect(second.generation, greaterThan(first.generation));
+      expect(second.peer, first.peer);
+    },
+  );
 
   test(
     'network and USB isolate overlapping input and output MIDI addresses',
