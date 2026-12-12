@@ -6,7 +6,15 @@ The format is based on **Keep a Changelog**, and this project adheres to **Seman
 
 ## [Unreleased]
 
-[Full Changelog](https://github.com/PetersDigital/OpenMIDIControl/compare/v0.6.0...HEAD)
+[Full Changelog](https://github.com/PetersDigital/OpenMIDIControl/compare/v0.6.1...HEAD)
+
+## [0.6.1] - 2026-12-12
+
+### Fixed
+
+- Keep established Android Network MIDI 2.0 sessions running through screen lock while the LAN is available.
+
+[Full Changelog](https://github.com/PetersDigital/OpenMIDIControl/compare/v0.6.0...v0.6.1)
 
 ## [0.6.0] - 2026-12-12
 

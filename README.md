@@ -17,8 +17,9 @@ OpenMIDIControl is a performance-first, multi-touch MIDI control surface.
 
 ## Current Status
 
-- **v0.6.0** is the current released milestone (**Network MIDI 2.0 & Dual-Route Transports**), supporting Generic MIDI over USB alongside MCU over Network MIDI 2.0 (UDP + DNS-SD), remembered hosts with automatic reconnect, and independent route status in the Connection Island. On Android, select the Windows host in **MIDI Ports Configuration** and set **Surface (MCU) Route** to **Network MIDI 2.0**. See the [qualification results](docs/V0.7.x-V0.8.x_IMPLEMENTATION.md#release-qualification) for tested configurations and reconnect limitations.
-- Next focus: **v0.7.0** (**Open Host Protocol (`OMC-HP`), Macro Engine & Reference DAW Adapters**), with optional BLE MIDI tracked for `v0.6.1`.
+- **v0.6.0** introduced **Network MIDI 2.0 & Dual-Route Transports**, supporting Generic MIDI over USB alongside MCU over Network MIDI 2.0 (UDP + DNS-SD), remembered hosts with automatic reconnect, and independent route status in the Connection Island. On Android, select the Windows host in **MIDI Ports Configuration** and set **Surface (MCU) Route** to **Network MIDI 2.0**. See the [qualification results](docs/V0.7.x-V0.8.x_IMPLEMENTATION.md#release-qualification) for tested configurations and reconnect limitations.
+- **v0.6.1** uses an Android connected-device foreground service to keep an established Network MIDI 2.0 session running when the screen locks. Disconnect in **MIDI Ports Configuration** to end the session.
+- Next focus is **v0.7.0** (**Open Host Protocol (`OMC-HP`), Macro Engine & Reference DAW Adapters**). Optional BLE MIDI remains deferred.
 - See [IMPLEMENTATION.md](IMPLEMENTATION.md) for the detailed phased roadmap.
 
 ## Core Docs

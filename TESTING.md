@@ -59,6 +59,10 @@ cd app/android
 
 Keep USB Generic and Network MIDI Surface on separate ports in Cubase. Exclude the Surface input from **All MIDI Inputs**. Check Play/Stop, mixer feedback, track names, meters, timecode, and USB continuity during Wi-Fi loss. Time the UDP session returning and the first fresh MCU feedback separately.
 
+For screen-lock coverage, leave OpenMIDIControl visible with an established session, lock the display for at least 30 seconds, and record the peer's UDP endpoint and packet counters before, during and after locking. Expect the same session and advancing counters while the LAN remains available. Unlock back into the app and verify the screen-off wake lock is released. Separately verify disconnect, LAN loss and normal app switching release the Android foreground service.
+
+The Galaxy S24 Ultra client kept the same Windows MIDI Services session during a 30-second display-off run over Wi-Fi with USB power attached. Windows received 30 packets and sent 46 during the interval. A separate lock and unlock confirmed wake-lock release. Hosted screen lock has automated lifecycle coverage, and unplugged deep idle still needs hardware qualification.
+
 For exact-word checks, select the **OpenMIDIControl Surface** network UMP endpoint and send adjacent values as separate messages. Compare both words in the phone's **Diagnostics** log or the Windows endpoint capture. A live MCU fader provides a touch, MIDI 1.0 pitch-bend, and touch-release check. Use a deterministic sender for adjacent MIDI 2.0 values and the 120 Hz input test. Measure idle and active latency separately and identify the direction and pattern of any injected loss. See the [v0.6.0 bench results](docs/V0.7.x-V0.8.x_IMPLEMENTATION.md#release-qualification).
 
 ---
