@@ -55,6 +55,12 @@ cd app/android
 >
 > For physical hardware verification on Windows 11 with **Windows MIDI Services (`midi.exe`)**, enumerate the Android USB peripheral ID via `midi enumerate endpoints -i`, inject UMP packets with `midi endpoint send-message --endpoint-id "<ID>" --no-wait 0x20B00140`, and capture outbound UMP packets with microsecond timestamps using `midi endpoint monitor "<ID>" --include-timestamp --capture-to-file out.csv --capture-format csv`. Android Emulators can be used for UI layout checks, but do not emulate USB MIDI peripheral connections.
 
+### Network MIDI 2.0 hardware checks
+
+Keep USB Generic and Network MIDI Surface on separate ports in Cubase. Exclude the Surface input from **All MIDI Inputs**. Check Play/Stop, mixer feedback, track names, meters, timecode, and USB continuity during Wi-Fi loss. Time the UDP session returning and the first fresh MCU feedback separately.
+
+For exact-word checks, select the **OpenMIDIControl Surface** network UMP endpoint and send adjacent values as separate messages. Compare both words in the phone's **Diagnostics** log or the Windows endpoint capture. A live MCU fader provides a touch, MIDI 1.0 pitch-bend, and touch-release check. Use a deterministic sender for adjacent MIDI 2.0 values and the 120 Hz input test. Measure idle and active latency separately and identify the direction and pattern of any injected loss. See the [v0.6.0 bench results](docs/V0.7.x-V0.8.x_IMPLEMENTATION.md#release-qualification).
+
 ---
 
 ## 2. Phase B: Dart Models & State Unit Tests
