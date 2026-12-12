@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-Commercial
 package com.petersdigital.openmidicontrol
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -12,6 +15,7 @@ import android.net.nsd.NsdManager
 import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
@@ -43,6 +47,8 @@ internal class NetworkMidi2AndroidBridge(
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private val appContext = context.applicationContext
+    private val power = context.getSystemService(PowerManager::class.java)
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val wifiManager = context.getSystemService(WifiManager::class.java)
     private val methods = MethodChannel(messenger, CHANNEL)
@@ -57,11 +63,27 @@ internal class NetworkMidi2AndroidBridge(
     private var lan: Lan? = null
     private var foreground = false
     private var background = false
+    private var screenOff = false
     private var watching = false
     private var closed = false
     private var sessionNetwork: Long? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var lockFailed = false
+    private var foregroundServiceStarted = false
+    private var screenWakeLock: PowerManager.WakeLock? = null
+
+    private val screenEvents = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) {
+                retainScreenOffSession()
+            } else if (intent.action == Intent.ACTION_USER_PRESENT) {
+                // Give the activity time to resume when the keyguard is dismissed.
+                handler.postDelayed({
+                    if (screenOff && !foreground && power.isInteractive) onBackground()
+                }, 500)
+            }
+        }
+    }
 
     private val networks = object : ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
@@ -91,28 +113,81 @@ internal class NetworkMidi2AndroidBridge(
     init {
         methods.setMethodCallHandler(this)
         events.setStreamHandler(this)
+        appContext.registerReceiver(screenEvents, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }, Context.RECEIVER_NOT_EXPORTED)
     }
 
     fun setForeground(value: Boolean) {
         if (closed) return
         foreground = value
-        if (value) background = false
+        if (!value && (!power.isInteractive || screenOff) && retainScreenOffSession()) return
+        if (value) {
+            background = false
+            screenOff = false
+            releaseScreenWakeLock()
+            startSessionService()
+        }
         applyWifiLock()
         emitLifecycle(if (value) "foreground" else "inactive")
     }
 
     fun onBackground() {
         if (closed) return
-        background = true
         foreground = false
+        if (!power.isInteractive && retainScreenOffSession()) return
+        background = true
         stopLanActivity()
         emitLifecycle("background")
+    }
+
+    private fun retainScreenOffSession(): Boolean {
+        if (closed || background || sessionNetwork == null || !foregroundServiceStarted) return false
+        if (screenOff) return true
+        screenWakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OpenMIDIControl:NetworkMIDIScreenOff")
+            .apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        screenOff = true
+        applyWifiLock()
+        emitLifecycle("screenOff")
+        return true
+    }
+
+    private fun releaseScreenWakeLock() {
+        screenWakeLock?.let { if (it.isHeld) it.release() }
+        screenWakeLock = null
+    }
+
+    private fun startSessionService() {
+        if (!foreground || sessionNetwork == null || foregroundServiceStarted) return
+        try {
+            appContext.startForegroundService(Intent(appContext, NetworkMidi2ForegroundService::class.java))
+            foregroundServiceStarted = true
+        } catch (error: RuntimeException) {
+            emit(mapOf("type" to "error", "operation" to "sessionService", "detail" to error.message))
+        }
+    }
+
+    private fun stopSessionService() {
+        screenOff = false
+        releaseScreenWakeLock()
+        if (!foregroundServiceStarted) return
+        foregroundServiceStarted = false
+        appContext.stopService(Intent(appContext, NetworkMidi2ForegroundService::class.java))
     }
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
         if (closed) return
         sink = events
-        emitLifecycle(if (background) "background" else if (foreground) "foreground" else "inactive")
+        emitLifecycle(when {
+            background -> "background"
+            screenOff -> "screenOff"
+            foreground -> "foreground"
+            else -> "inactive"
+        })
         try {
             if (!watching) {
                 val request = NetworkRequest.Builder()
@@ -180,6 +255,7 @@ internal class NetworkMidi2AndroidBridge(
                         null
                     }
                     if (sessionNetwork == null) lockFailed = false
+                    if (sessionNetwork == null) stopSessionService() else startSessionService()
                     applyWifiLock()
                     result.success(null)
                 }
@@ -250,7 +326,7 @@ internal class NetworkMidi2AndroidBridge(
 
     private fun applyWifiLock() {
         val selected = lan
-        val shouldHold = foreground && selected?.wifi == true &&
+        val shouldHold = foreground && !screenOff && selected?.wifi == true &&
             selected.network.networkHandle == sessionNetwork
         if (!shouldHold) {
             val held = wifiLock
@@ -273,6 +349,7 @@ internal class NetworkMidi2AndroidBridge(
 
     private fun stopLanActivity() {
         sessionNetwork = null
+        stopSessionService()
         applyWifiLock()
         lockFailed = false
         nsd.stopBrowsing()
@@ -288,6 +365,7 @@ internal class NetworkMidi2AndroidBridge(
     fun close() {
         if (closed) return
         closed = true
+        appContext.unregisterReceiver(screenEvents)
         onCancel(null)
         methods.setMethodCallHandler(null)
         events.setStreamHandler(null)

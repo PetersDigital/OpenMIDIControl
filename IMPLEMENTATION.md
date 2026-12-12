@@ -316,7 +316,8 @@ Gate 0 passed on Cubase 15.0.40.324 and 16.0.5.174 per bench verification (`v0.5
 **Deliverable.** Run the MCU Surface over Network MIDI 2.0 (UDP for UMP transport, DNS-SD for peer discovery) while USB carries Generic MIDI. Preserve full 32-bit MIDI 2.0 values inside complete UMP messages. The [v0.6.0 transport plan](docs/V0.7.x-V0.8.x_IMPLEMENTATION.md#v060--network-midi-20--dual-route-transports) defines the six slices and release gates.
 
 1. **✅ Network MIDI 2.0 and role-based routing.** Start with the Windows host/client UDP probe, then implement the M2-124-UM worker, independent Generic and Surface bindings, and native Android DNS-SD. Keep target SDK 36 on the Android 17 bench. Qualify the Galaxy with Windows MIDI Services and Cubase 15/16 using overlapping addresses and adjacent 32-bit values. Record macOS and Linux compatibility as measured. See [v0.6.0 release qualification](docs/V0.7.x-V0.8.x_IMPLEMENTATION.md#release-qualification).
-2. **BLE MIDI (Deferred to `v0.6.1`, Optional):** Keep `v0.6.0` focused on Network MIDI 2.0 + dual-route; defer optional BLE MIDI (MIDI 1.0 GATT + `BLUETOOTH_SCAN`/`BLUETOOTH_CONNECT` permissions) to `v0.6.1`.
+2. **v0.6.1 screen-lock patch.** Preserve established Android Network MIDI 2.0 sessions when the display locks. [Hardware verification](TESTING.md#network-midi-20-hardware-checks)
+3. **BLE MIDI (Deferred, Optional).** MIDI 1.0 GATT and its Bluetooth runtime permissions remain a separate milestone.
 
 ---
 

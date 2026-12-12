@@ -276,6 +276,43 @@ void main() {
     },
   );
 
+  for (final hosting in [false, true]) {
+    test(
+      'keeps an established ${hosting ? 'host' : 'client'} over screen lock',
+      () async {
+        await initialLan();
+        if (hosting) {
+          await connection.host();
+        } else {
+          await connection.connectManual('192.0.2.20', 55040);
+        }
+        final connected = see(
+          (state) => state.phase == NetworkMidi2ConnectionPhase.connected,
+        );
+        service.statuses.add((
+          generation: 1,
+          state: NetworkMidi2State.established,
+          peer: (name: 'Studio', productInstanceId: 'peer-id'),
+          end: null,
+        ));
+        await connected;
+
+        platform.success({'type': 'lifecycle', 'state': 'inactive'});
+        platform.success({'type': 'lifecycle', 'state': 'screenOff'});
+        await Future<void>.delayed(Duration.zero);
+        expect(service.probes, 1);
+        expect(service.closes, 0);
+        expect(connection.state.localPort, 55041);
+        expect(connection.state.phase, NetworkMidi2ConnectionPhase.connected);
+
+        platform.success({'type': 'lifecycle', 'state': 'foreground'});
+        await Future<void>.delayed(Duration.zero);
+        expect(service.probes, 2);
+        expect(service.opened, hasLength(1));
+      },
+    );
+  }
+
   test('retains a live client on the same LAN while the app is away', () async {
     await initialLan();
     await connection.connectManual('192.0.2.20', 55040);
