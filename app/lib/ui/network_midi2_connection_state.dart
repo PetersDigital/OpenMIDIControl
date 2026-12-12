@@ -602,6 +602,10 @@ final class NetworkMidi2ConnectionController {
         switch (event['state']) {
           case 'inactive':
             if (_retainsClientSession) _service.suspendNetworkMidi();
+          case 'screenOff':
+            // A screen lock can arrive after Android first reports inactivity.
+            // Resume UDP on the same session if that event suspended the worker.
+            _service.probeNetworkMidi();
           case 'background':
             _background = true;
             _cancelBindingRetry();
@@ -661,6 +665,8 @@ final class NetworkMidi2ConnectionController {
           'advertise' ||
           'unregister' => 'Could not update the Network MIDI advertisement.',
           'wifiLock' => 'Could not acquire the low-latency Wi-Fi lock.',
+          'sessionService' =>
+            'Could not keep Network MIDI active with the screen off.',
           _ => 'The local network is unavailable.',
         });
     }
