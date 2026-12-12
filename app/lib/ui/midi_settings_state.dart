@@ -6,83 +6,109 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/lifecycle/app_lifecycle_manager.dart';
+import '../core/models/midi_route_bindings.dart';
 import '../core/protocol/mcu/mcu_codec.dart';
 import '../core/protocol/mcu/mcu_lcd_state.dart';
 import '../core/protocol/mcu/mcu_meter_state.dart';
 import '../core/protocol/mcu/mcu_timecode_state.dart';
 import 'midi_service.dart';
 
-enum MidiProtocolMode { generic, mcu, auto }
+export '../core/models/midi_route_bindings.dart';
 
 final midiRouteStatusProvider = StreamProvider.autoDispose<MidiRouteStatus?>(
   (ref) => ref.watch(midiServiceProvider).watchMidiRoute(),
 );
 
 final effectiveSurfaceLabelProvider = Provider.autoDispose<String>((ref) {
-  final mode = ref.watch(midiProtocolModeProvider).value;
-  return switch (mode) {
-    MidiProtocolMode.mcu => 'MCU',
-    MidiProtocolMode.auto
+  final surface = ref.watch(midiRouteBindingsProvider).value?.surface;
+  return switch (surface) {
+    McuSurfaceRoute.wired || McuSurfaceRoute.network => 'MCU',
+    McuSurfaceRoute.wiredAuto
         when ref.watch(mcuRouteActiveProvider).value == true =>
       'MCU',
     _ => 'Generic',
   };
 });
 
-final midiProtocolModeProvider =
-    AsyncNotifierProvider<MidiProtocolModeNotifier, MidiProtocolMode>(
-      MidiProtocolModeNotifier.new,
+final midiRouteBindingsProvider =
+    AsyncNotifierProvider<MidiRouteBindingsNotifier, MidiRouteBindings>(
+      MidiRouteBindingsNotifier.new,
     );
 
-class MidiProtocolModeNotifier extends AsyncNotifier<MidiProtocolMode> {
-  static const storageKey = 'midi_protocol_mode_v1';
+class MidiRouteBindingsNotifier extends AsyncNotifier<MidiRouteBindings> {
+  static const storageKey = 'midi_route_bindings_v1';
+  static const legacyStorageKey = 'midi_protocol_mode_v1';
   Future<void> _writes = Future<void>.value();
 
   @override
-  Future<MidiProtocolMode> build() async {
+  Future<MidiRouteBindings> build() async {
+    final service = ref.read(midiServiceProvider);
+    var bindings = defaultMidiRouteBindings;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final mode = switch (prefs.get(storageKey)) {
-        'mcu' => MidiProtocolMode.mcu,
-        'auto' => MidiProtocolMode.auto,
-        _ => MidiProtocolMode.generic,
-      };
-      if (ref.mounted && mode != MidiProtocolMode.generic) {
-        await _applyMode(mode);
+      final saved = prefs.get(storageKey);
+      if (saved case [final String generic, final String surface]) {
+        bindings = (
+          generic: GenericMidiRoute.values.firstWhere(
+            (route) => route.name == generic,
+            orElse: () => GenericMidiRoute.wired,
+          ),
+          surface: McuSurfaceRoute.values.firstWhere(
+            (route) => route.name == surface,
+            orElse: () => McuSurfaceRoute.disabled,
+          ),
+        );
+      } else if (saved == null && ref.mounted) {
+        bindings = (
+          generic: GenericMidiRoute.wired,
+          surface: switch (prefs.get(legacyStorageKey)) {
+            'mcu' => McuSurfaceRoute.wired,
+            'auto' => McuSurfaceRoute.wiredAuto,
+            _ => McuSurfaceRoute.disabled,
+          },
+        );
+        await _save(prefs, bindings);
       }
-      return mode;
     } on Exception {
-      // A missing or unreadable preference defaults to Generic MIDI.
+      // Use the in-memory binding even if saving a migrated preference failed.
     }
-    return MidiProtocolMode.generic;
+    if (ref.mounted) await service.setRouteBindings(bindings);
+    return bindings;
   }
 
-  Future<void> setMode(MidiProtocolMode mode) {
+  Future<void> setGeneric(GenericMidiRoute route) =>
+      _change((current) => (generic: route, surface: current.surface));
+
+  Future<void> setSurface(McuSurfaceRoute route) =>
+      _change((current) => (generic: current.generic, surface: route));
+
+  Future<void> _change(MidiRouteBindings Function(MidiRouteBindings) update) {
     final write = _writes.then((_) async {
-      if (await future == mode || !ref.mounted) return;
+      final previous = await future;
+      final next = update(previous);
+      if (previous == next || !ref.mounted) return;
       final prefs = await SharedPreferences.getInstance();
       if (!ref.mounted) return;
-      if (!await prefs.setString(storageKey, mode.name)) {
-        throw StateError('Failed to save the MIDI protocol mode.');
-      }
+      await _save(prefs, next);
       if (!ref.mounted) return;
-      final applyMode = _applyMode(mode);
-      state = AsyncData(mode);
-      await applyMode;
+      final applying = ref.read(midiServiceProvider).setRouteBindings(next);
+      state = AsyncData(next);
+      await applying;
     });
     _writes = write.catchError((Object _) {});
     return write;
   }
 
-  Future<void> _applyMode(MidiProtocolMode mode) async {
-    final service = ref.read(midiServiceProvider);
-    if (mode == MidiProtocolMode.auto) {
-      await service.setMcuMode(false);
-      await service.setAutoMode(true);
-      return;
+  static Future<void> _save(
+    SharedPreferences prefs,
+    MidiRouteBindings value,
+  ) async {
+    if (!await prefs.setStringList(storageKey, [
+      value.generic.name,
+      value.surface.name,
+    ])) {
+      throw StateError('Failed to save the MIDI route bindings.');
     }
-    await service.setAutoMode(false);
-    await service.setMcuMode(mode == MidiProtocolMode.mcu);
   }
 }
 

@@ -6,7 +6,27 @@ The format is based on **Keep a Changelog**, and this project adheres to **Seman
 
 ## [Unreleased]
 
-[Full Changelog](https://github.com/PetersDigital/OpenMIDIControl/compare/v0.5.2...HEAD)
+[Full Changelog](https://github.com/PetersDigital/OpenMIDIControl/compare/v0.6.0...HEAD)
+
+## [0.6.0] - 2026-12-12
+
+[Full Changelog](https://github.com/PetersDigital/OpenMIDIControl/compare/v0.5.2...v0.6.0)
+
+### Added
+
+- Pure-Dart Network MIDI 2.0 datagram codec and session engine, verified against Windows Preview 14 captures and simulated loss, reordering, and sequence wrap.
+- Dedicated Network MIDI 2.0 worker and independently persisted Generic MIDI and MCU Surface route bindings, with generation-scoped feedback and header transport ownership.
+- Android DNS-SD browsing and advertising for Network MIDI 2.0, manual IPv4 connections, invitation approval, and a low-latency Wi-Fi lock scoped to foreground sessions.
+- Remembered Network MIDI hosts with automatic reconnect, persistent pause and resume, and separate USB and MCU route status in the Connection Island.
+
+### Fixed
+
+- Preserve established Network MIDI client sessions through a brief Android app switch. Pause network I/O while away and probe the session on return.
+- Mark the active host as Connected in the discoverable peer list.
+
+### Known limitations
+
+- Cubase 15 and 16 can resume live Mackie Control feedback after reconnect while track names and other mixer state remain incomplete. Full automatic mixer resync is planned for the v0.7.0 Cubase adapter.
 
 ## [0.5.2] - 2026-12-03
 

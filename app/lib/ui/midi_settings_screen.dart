@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Peters Digital
 // SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-Commercial
+import 'dart:io' show Platform;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -9,6 +11,7 @@ import 'midi_service.dart';
 import 'midi_settings_state.dart';
 import 'design_system.dart';
 import 'side_panel_state.dart';
+import 'widgets/network_midi2_connection_panel.dart';
 
 class MidiSettingsScreen extends ConsumerWidget {
   const MidiSettingsScreen({super.key});
@@ -27,18 +30,34 @@ class MidiSettingsScreen extends ConsumerWidget {
     final midiStatus = ref.watch(midiStatusProvider);
     final route = ref.watch(midiRouteStatusProvider).value;
     final midiDevicesAsyncValue = ref.watch(midiDevicesProvider);
-    final protocol = ref.watch(midiProtocolModeProvider).value;
-    final mcuStatus = protocol == MidiProtocolMode.mcu
+    final bindings = ref.watch(midiRouteBindingsProvider).value;
+    final surface = bindings?.surface;
+    final mcuStatus =
+        surface == McuSurfaceRoute.wired || surface == McuSurfaceRoute.network
         ? ref.watch(mcuSessionStatusProvider).value
         : null;
     final String? autoStatus;
-    if (protocol == MidiProtocolMode.auto) {
+    if (surface == McuSurfaceRoute.wiredAuto) {
       final mcuDetected = ref.watch(mcuRouteActiveProvider).value == true;
       autoStatus = mcuDetected
           ? 'Auto detected MCU'
           : 'Auto listening · Generic MIDI';
     } else {
       autoStatus = null;
+    }
+
+    Future<void> saveBinding(
+      Future<void> Function(MidiRouteBindingsNotifier) save,
+    ) async {
+      try {
+        await save(ref.read(midiRouteBindingsProvider.notifier));
+      } catch (_) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Could not save the MIDI route.')),
+          );
+        }
+      }
     }
 
     return Scaffold(
@@ -151,8 +170,34 @@ class MidiSettingsScreen extends ConsumerWidget {
             ),
           ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-            title: const Text('Surface mode'),
-            subtitle: protocol == MidiProtocolMode.mcu
+            title: const Text('Generic MIDI Route'),
+            trailing: DropdownButton<GenericMidiRoute>(
+              value: bindings?.generic,
+              items: const [
+                DropdownMenuItem(
+                  value: GenericMidiRoute.wired,
+                  child: Text('Wired'),
+                ),
+                DropdownMenuItem(
+                  value: GenericMidiRoute.network,
+                  child: Text('Network MIDI 2.0'),
+                ),
+              ],
+              onChanged: bindings == null
+                  ? null
+                  : (route) {
+                      if (route != null) {
+                        saveBinding((notifier) => notifier.setGeneric(route));
+                      }
+                    },
+            ),
+          ),
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+            title: const Text('Surface (MCU) Route'),
+            subtitle:
+                surface == McuSurfaceRoute.wired ||
+                    surface == McuSurfaceRoute.network
                 ? Text(switch (mcuStatus) {
                     McuSessionStatus.awaitingFeedback =>
                       'MCU port open. Waiting for host feedback.',
@@ -162,44 +207,36 @@ class MidiSettingsScreen extends ConsumerWidget {
                 : autoStatus == null
                 ? null
                 : Text(autoStatus),
-            trailing: DropdownButton<MidiProtocolMode>(
-              value: protocol,
+            trailing: DropdownButton<McuSurfaceRoute>(
+              value: surface,
               items: const [
                 DropdownMenuItem(
-                  value: MidiProtocolMode.generic,
-                  child: Text('Generic'),
+                  value: McuSurfaceRoute.disabled,
+                  child: Text('Disabled'),
                 ),
                 DropdownMenuItem(
-                  value: MidiProtocolMode.mcu,
-                  child: Text('MCU'),
+                  value: McuSurfaceRoute.wired,
+                  child: Text('Wired'),
                 ),
                 DropdownMenuItem(
-                  value: MidiProtocolMode.auto,
-                  child: Text('Auto'),
+                  value: McuSurfaceRoute.wiredAuto,
+                  child: Text('Wired Auto'),
+                ),
+                DropdownMenuItem(
+                  value: McuSurfaceRoute.network,
+                  child: Text('Network MIDI 2.0'),
                 ),
               ],
-              onChanged: protocol == null
+              onChanged: bindings == null
                   ? null
-                  : (mode) async {
-                      if (mode == null) return;
-                      try {
-                        await ref
-                            .read(midiProtocolModeProvider.notifier)
-                            .setMode(mode);
-                      } catch (_) {
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'Could not save the MIDI protocol mode.',
-                              ),
-                            ),
-                          );
-                        }
+                  : (route) {
+                      if (route != null) {
+                        saveBinding((notifier) => notifier.setSurface(route));
                       }
                     },
             ),
           ),
+          if (Platform.isAndroid) const NetworkMidi2ConnectionPanel(),
           Builder(
             builder: (ctx) {
               final usbMode = ref.watch(usbModeProvider);

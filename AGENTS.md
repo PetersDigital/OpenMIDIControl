@@ -1,6 +1,6 @@
 # AGENTS.md
 
-OpenMIDIControl is a performance-first, multi-touch MIDI control surface built with Flutter/Dart (UI) and Kotlin (native Android MIDI layer). Current development branch (`dev`): **v0.5.2 – MCU Displays, Metering & Bank Feedback** implemented (next focus: **v0.6.0 – Wireless MIDI Transports**). See [IMPLEMENTATION.md](IMPLEMENTATION.md) for the full roadmap, [ARCHITECTURE.md](ARCHITECTURE.md) for system design, and [docs/AGENT_HANDOFF.md](docs/AGENT_HANDOFF.md) for new-session onboarding and HITL bench setup.
+OpenMIDIControl is a performance-first, multi-touch MIDI control surface built with Flutter/Dart (UI) and Kotlin (native Android MIDI layer). Current development branch (`dev`): **v0.6.0 – Network MIDI 2.0 & Dual-Route Transports** implemented (next focus: **v0.7.0 – Open Host Protocol (`OMC-HP`), Macro Engine & Reference DAW Adapters**; optional BLE MIDI in `v0.6.1`). See [IMPLEMENTATION.md](IMPLEMENTATION.md) for the full roadmap, [ARCHITECTURE.md](ARCHITECTURE.md) for system design, and [docs/AGENT_HANDOFF.md](docs/AGENT_HANDOFF.md) for new-session onboarding and HITL bench setup.
 
 ## Project Structure
 

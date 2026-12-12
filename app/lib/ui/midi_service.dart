@@ -13,6 +13,7 @@ import 'dart:isolate';
 import '../core/models/control_state.dart';
 import '../core/models/action_payload.dart';
 import '../core/models/midi_event.dart';
+import '../core/models/midi_route_bindings.dart';
 import '../core/models/sysex7_frame.dart';
 import '../core/models/ump_stream_frame.dart';
 import '../core/protocol/midi_ci/midi_ci_codec.dart';
@@ -27,10 +28,16 @@ import '../core/protocol/mcu/mcu_timecode_state.dart';
 import '../core/protocol/mcu/mcu_protocol_node.dart';
 import '../core/router/midi_router.dart';
 import '../core/router/nodes/native_transport_sink_node.dart';
+import '../core/router/nodes/sink_node.dart';
 import '../core/router/nodes/split_node.dart';
 import '../core/router/nodes/ui_state_sink_node.dart';
+import '../core/transport/midi_port_backend.dart';
+import '../core/transport/network_midi2/network_midi2_port.dart';
+import '../core/transport/network_midi2/network_midi2_route.dart';
 import 'midi_settings_state.dart'
     show manualPortSelectionProvider, usbModeProvider, UsbMode;
+
+part 'midi_service_ingress.dart';
 
 typedef MidiRouteStatus = ({
   String transport,
@@ -41,81 +48,6 @@ typedef MidiRouteStatus = ({
   String? endpointName,
   int? functionBlockCount,
 });
-
-class _LazyMidiEventList extends ListBase<MidiEvent> {
-  final Int64List _data;
-  final int _stride;
-  final String _sourceId;
-  final List<MidiEvent?> _cache;
-
-  _LazyMidiEventList(this._data, this._stride, int count, this._sourceId)
-    : _cache = List<MidiEvent?>.filled(count, null, growable: false);
-
-  static _LazyMidiEventList? decode(Int64List data) {
-    if (data.isEmpty) return null;
-    final header = data[0];
-    if (header == -2) {
-      if (data.length < 3 || data[1] <= 0) return null;
-      final count = data[2];
-      if (count <= 0 ||
-          (data.length - 3) % 3 != 0 ||
-          count != (data.length - 3) ~/ 3) {
-        return null;
-      }
-      for (var i = 3; i < data.length; i += 3) {
-        final word0 = data[i];
-        final word1 = data[i + 1];
-        if (word0 < 0 ||
-            word0 > 0xFFFFFFFF ||
-            word1 < 0 ||
-            word1 > 0xFFFFFFFF) {
-          return null;
-        }
-        final type = word0 >>> 28;
-        if (type != 4 && (type != 2 || word1 != 0)) return null;
-      }
-      return _LazyMidiEventList(data, 3, count, 'android:${data[1]}');
-    }
-    if (header <= 0 || header.isOdd || header >= data.length) return null;
-    return _LazyMidiEventList(data, 2, header ~/ 2, 'unknown');
-  }
-
-  @override
-  int get length => _cache.length;
-
-  @override
-  set length(int newLength) =>
-      throw UnsupportedError('Cannot modify _LazyMidiEventList');
-
-  @override
-  MidiEvent operator [](int index) {
-    if (index < 0 || index >= length) throw RangeError.index(index, this);
-
-    final cached = _cache[index];
-    if (cached != null) {
-      return cached;
-    }
-
-    final isV2 = _stride == 3;
-    final i = (isV2 ? 3 : 1) + index * _stride;
-    final word0 = _data[i];
-    final timestampNs = isV2 ? _data[i + 2] : null;
-    final event = MidiEvent(
-      word0,
-      timestampNs == null ? _data[i + 1] : timestampNs ~/ 1000000,
-      timestampNs: timestampNs,
-      umpWord1: isV2 && word0 >>> 28 == 4 ? _data[i + 1] : null,
-      sourceId: _sourceId,
-    );
-    _cache[index] = event;
-    return event;
-  }
-
-  @override
-  void operator []=(int index, MidiEvent value) {
-    throw UnsupportedError('Cannot modify _LazyMidiEventList');
-  }
-}
 
 class MidiPort {
   final int number;
@@ -256,6 +188,18 @@ class _HeldMcuGesture {
 
 enum McuSessionStatus { disconnected, awaitingFeedback, hostResponding }
 
+final class _GenericRouteSink extends SinkNode {
+  _GenericRouteSink(this.destination);
+
+  final MidiPortBackend Function() destination;
+
+  @override
+  void execute(List<MidiEvent> events) => destination().execute(events);
+
+  @override
+  void executeSingle(MidiEvent event) => destination().executeSingle(event);
+}
+
 class MidiService {
   static const MethodChannel _channel = MethodChannel(
     'com.petersdigital.openmidicontrol/midi',
@@ -276,9 +220,106 @@ class MidiService {
   Isolate? _workerIsolate;
 
   final MidiRouter outgoingRouter = MidiRouter();
+  final NativeTransportSinkNode _wiredSink;
+  late final _networkRoute = NetworkMidi2Route(
+    onVoice: _onNetworkVoice,
+    onSysEx: _onMcuSysEx,
+    onStream: _umpStreamController.add,
+    onStatus: _onNetworkStatus,
+  );
+  final _networkMidiEvents = StreamController<List<MidiEvent>>.broadcast();
+  var _bindings = defaultMidiRouteBindings;
+  var _wiredEpoch = Object();
+  bool _networkSurface = false;
+  int _genericInputEpoch = 0;
+  String? _genericNetworkSource;
+
+  MidiRouteBindings get routeBindings => _bindings;
+  Object? get mcuRouteToken => _mcuProtocol;
+  Stream<NetworkMidi2PortStatus?> watchNetworkMidiRoute() =>
+      _networkRoute.watchStatus();
+  Stream<String> get networkMidiErrors => _networkRoute.errors;
+  Future<int?> openNetworkMidi(
+    NetworkMidi2PortConfig config, {
+    String? expectedProductInstanceId,
+  }) {
+    if (_networkSurface) stopMcuSession();
+    return _networkRoute.open(
+      config,
+      expectedProductInstanceId: expectedProductInstanceId,
+    );
+  }
+
+  Future<void> closeNetworkMidi() {
+    if (_networkSurface) stopMcuSession();
+    return _networkRoute.close();
+  }
+
+  void decideNetworkMidiInvitation(bool approve) =>
+      _networkRoute.decide(approve);
+  void probeNetworkMidi() => _networkRoute.probe();
+  void suspendNetworkMidi() => _networkRoute.suspend();
+
+  Future<void> setRouteBindings(MidiRouteBindings bindings) async {
+    if (_isDisposed || _bindings == bindings) return;
+    final previous = _bindings;
+    _bindings = bindings;
+    if (previous.generic != bindings.generic) {
+      _genericNetworkSource =
+          bindings.generic == GenericMidiRoute.network &&
+              _networkRoute.connected
+          ? _networkRoute.sourceId
+          : null;
+      _invalidateGenericInput();
+    }
+    if (previous.surface == bindings.surface) return;
+    stopMcuSession();
+    dropAutoRoute();
+    _mcuModeRequested = bindings.surface == McuSurfaceRoute.wired;
+    _autoModeRequested = bindings.surface == McuSurfaceRoute.wiredAuto;
+    switch (bindings.surface) {
+      case McuSurfaceRoute.disabled:
+        break;
+      case McuSurfaceRoute.wired:
+        await startMcuSession();
+      case McuSurfaceRoute.wiredAuto:
+        await _startAutoRoute();
+      case McuSurfaceRoute.network:
+        _onNetworkStatus(_networkRoute.status);
+    }
+  }
+
+  MidiPortBackend get _genericSink =>
+      _bindings.generic == GenericMidiRoute.wired ? _wiredSink : _networkRoute;
+
+  void _onNetworkStatus(NetworkMidi2PortStatus? status) {
+    if (_isDisposed) return;
+    if (_bindings.generic == GenericMidiRoute.network) {
+      final source = _networkRoute.connected ? _networkRoute.sourceId : null;
+      if (_genericNetworkSource != source) {
+        _genericNetworkSource = source;
+        _invalidateGenericInput();
+      }
+    }
+    if (_bindings.surface != McuSurfaceRoute.network) return;
+    if (_networkSurface &&
+        (!_networkRoute.connected ||
+            _mcuProtocol?.sourceId != _networkRoute.sourceId)) {
+      stopMcuSession(releaseGestures: false);
+    }
+    if (_networkRoute.connected && !_networkSurface) {
+      _bindMcuEndpoint(
+        _networkRoute.sourceId,
+        _networkRoute.group,
+        _networkRoute,
+        network: true,
+      );
+    }
+  }
 
   final _mcuIngress = MidiRouter();
-  final _mcuFeedback = StreamController<McuFeedback>.broadcast();
+  final _mcuFeedback =
+      StreamController<(McuProtocolNode, McuFeedback)>.broadcast();
   final _mcuRouteChanges = StreamController<bool>.broadcast();
   final _mcuStatusChanges = StreamController<McuSessionStatus>.broadcast();
   McuSessionStatus _mcuStatus = McuSessionStatus.disconnected;
@@ -293,7 +334,16 @@ class MidiService {
   SurfaceDetector? _surfaceDetector;
   DetectedSurface _appliedSurface = DetectedSurface.generic;
 
-  Stream<McuFeedback> get mcuFeedback => _mcuFeedback.stream;
+  Stream<McuFeedback> get mcuFeedback => _mcuFeedback.stream
+      .where((event) => identical(event.$1, _mcuProtocol))
+      .map((event) => event.$2);
+
+  void _emitMcuFeedback(McuFeedback feedback) {
+    if (_mcuProtocol case final protocol?) {
+      _mcuFeedback.add((protocol, feedback));
+    }
+  }
+
   bool get hasMcuRoute => _mcuProtocol != null;
   bool get hasHeldMcuGesture => _heldMcuGestures.isNotEmpty;
   bool get hasHeldMcuFader =>
@@ -373,7 +423,11 @@ class MidiService {
   bool _isPaused = false;
   Timer? _initTimer;
 
-  MidiService({this.useBackgroundWorker = true}) {
+  MidiService({this.useBackgroundWorker = true})
+    : _wiredSink = NativeTransportSinkNode(
+        channel: _channel,
+        useBackgroundWorker: useBackgroundWorker,
+      ) {
     _uiStateController = StreamController<Map<String, dynamic>>.broadcast(
       onListen: () {
         if (_cachedState.isNotEmpty) {
@@ -413,118 +467,6 @@ class MidiService {
   final Stopwatch _stopwatch = Stopwatch()..start();
 
   StreamSubscription<_LazyMidiEventList>? _rawStreamSubscription;
-
-  void _initStreams() {
-    if (!useBackgroundWorker) {
-      _incomingFallbackSink = UiStateSinkNode(
-        onStateUpdate: _handleStateUpdate,
-      );
-    }
-    final batches = _eventsChannel
-        .receiveBroadcastStream(3)
-        .map((event) {
-          if (!_isDisposed && event is Map<Object?, Object?>) {
-            final frame = SysEx7Frame.fromPlatform(event);
-            if (frame != null) {
-              final midiCi = _midiCiSession;
-              if (midiCi != null) {
-                final replies = midiCi.receive(
-                  frame,
-                  _stopwatch.elapsedMicroseconds,
-                );
-                if (replies.isNotEmpty) {
-                  unawaited(_sendMidiCiFrames(midiCi, replies));
-                }
-              }
-              final detector = _surfaceDetector;
-              if (detector != null) {
-                detector.observeSysEx(frame);
-                _applyDetectedSurface(detector);
-              }
-              final protocol = _mcuProtocol;
-              if (protocol != null &&
-                  protocol.sourceId == 'android:${frame.generation}' &&
-                  protocol.group == frame.group) {
-                if (McuCodec.isStartupNotification(frame.payload)) {
-                  _setMcuStatus(McuSessionStatus.hostResponding);
-                } else {
-                  final events = _mcuSurface.handleSysEx(frame.payload);
-                  if (events.isNotEmpty) {
-                    _setMcuStatus(McuSessionStatus.hostResponding);
-                    for (final event in events) {
-                      _mcuFeedback.add(event);
-                    }
-                    if (_mcuSurface.isNonPrimaryPanPage) {
-                      if (_mcuProtocol case final protocol?) {
-                        final nowMs = _stopwatch.elapsedMilliseconds;
-                        if (nowMs - _lastPanPageResetMs >= 500) {
-                          _lastPanPageResetMs = nowMs;
-                          outgoingRouter.process(
-                            'mcuNativeSink',
-                            McuCodec.firstParameterPageChord(
-                              timestamp: nowMs,
-                              group: protocol.group,
-                            ),
-                          );
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-              _sysEx7Controller.add(frame);
-            }
-            final streamFrame = UmpStreamFrame.fromPlatform(event);
-            if (streamFrame != null) {
-              _observeUmpEndpoint(streamFrame);
-              _umpStreamController.add(streamFrame);
-            }
-          }
-          return event;
-        })
-        .where((event) => event is Int64List)
-        .map((event) => _LazyMidiEventList.decode(event as Int64List))
-        .where((batch) => batch != null)
-        .cast<_LazyMidiEventList>()
-        .asBroadcastStream(onCancel: (subscription) => subscription.cancel());
-
-    midiEventsStream = batches;
-    _rawStreamSubscription = batches.listen((batch) {
-      if (!_hostLinkConfirmed) {
-        _hostLinkConfirmed = true;
-        _hostConnectionController.add(true);
-      }
-
-      if (_mcuProtocol?.sourceId == batch._sourceId) {
-        _mcuIngress.process('protocol', batch);
-      } else {
-        _dispatchGenericIncoming(batch);
-      }
-    });
-  }
-
-  void _dispatchGenericIncoming(List<MidiEvent> events) {
-    final fallback = _incomingFallbackSink;
-    if (fallback != null) {
-      fallback.execute(events);
-      return;
-    }
-    final batch = events is _LazyMidiEventList ? events._data : events;
-    if (_workerSendPort case final worker?) {
-      _sendIncomingToWorker(worker, batch);
-    } else {
-      if (_queuedEvents.length >= _maxQueuedBatches) {
-        _queuedEvents.removeAt(0);
-      }
-      _queuedEvents.add(batch);
-    }
-  }
-
-  void _sendIncomingToWorker(SendPort worker, Object batch) {
-    worker.send(
-      batch is Int64List ? TransferableTypedData.fromList([batch]) : batch,
-    );
-  }
 
   Future<void> setMcuMode(bool enabled) async {
     _mcuModeRequested = enabled;
@@ -595,7 +537,9 @@ class MidiService {
 
   Future<bool> startMcuSession({int group = 0}) async {
     RangeError.checkValueInInterval(group, 0, 15, 'group');
-    if (_isDisposed) return false;
+    if (_isDisposed || _bindings.surface == McuSurfaceRoute.network) {
+      return false;
+    }
     stopMcuSession();
     final request = _mcuSessionRequest;
     final int? generation;
@@ -619,23 +563,9 @@ class MidiService {
   }
 
   void _bindMcuSession(int generation, int group) {
-    final protocol = McuProtocolNode(
-      sourceId: 'android:$generation',
-      group: group,
-      onGenericEvents: _dispatchGenericIncoming,
-      onFeedback: (feedback) {
-        _setMcuStatus(McuSessionStatus.hostResponding);
-        for (final event in _mcuSurface.handleVoiceFeedback(
-          feedback,
-          _stopwatch.elapsedMilliseconds,
-        )) {
-          _mcuFeedback.add(event);
-        }
-      },
-    );
-    _mcuIngress.addNode('protocol', protocol);
-    outgoingRouter.addNode(
-      'mcuNativeSink',
+    _bindMcuEndpoint(
+      'android:$generation',
+      group,
       NativeTransportSinkNode(
         channel: _channel,
         mcuGeneration: generation,
@@ -643,6 +573,39 @@ class MidiService {
         useBackgroundWorker: false,
       ),
     );
+  }
+
+  void _bindMcuEndpoint(
+    String sourceId,
+    int group,
+    SinkNode sink, {
+    bool network = false,
+  }) {
+    final protocol = McuProtocolNode(
+      sourceId: sourceId,
+      group: group,
+      onGenericEvents: (events) {
+        if (network == (_bindings.generic == GenericMidiRoute.network)) {
+          if (network) {
+            _dispatchNetworkGenericIncoming(events);
+          } else {
+            _dispatchGenericIncoming(events);
+          }
+        }
+      },
+      onFeedback: (feedback) {
+        _setMcuStatus(McuSessionStatus.hostResponding);
+        for (final event in _mcuSurface.handleVoiceFeedback(
+          feedback,
+          _stopwatch.elapsedMilliseconds,
+        )) {
+          _emitMcuFeedback(event);
+        }
+      },
+    );
+    _mcuIngress.addNode('protocol', protocol);
+    outgoingRouter.addNode('surfaceSink', sink);
+    _networkSurface = network;
     _mcuProtocol = protocol;
     _setMcuStatus(McuSessionStatus.awaitingFeedback);
     _mcuRouteChanges.add(true);
@@ -813,6 +776,7 @@ class MidiService {
   }
 
   void dropMidiRouteStatus() {
+    _wiredEpoch = Object();
     _midiRouteRequest++;
     _umpEndpoint = null;
     _umpDiscoveryTimer?.cancel();
@@ -898,14 +862,19 @@ class MidiService {
     }
     _heldMcuGestures.clear();
     _mcuProtocol = null;
+    _networkSurface = false;
     _setMcuStatus(McuSessionStatus.disconnected);
     _mcuIngress.removeNode('protocol');
-    final sink = outgoingRouter.getNode('mcuNativeSink');
+    final sink = outgoingRouter.getNode('surfaceSink');
     if (sink is NativeTransportSinkNode) sink.dispose();
-    outgoingRouter.removeNode('mcuNativeSink');
+    outgoingRouter.removeNode('surfaceSink');
     _mcuSurface.clear();
     _lastPanPageResetMs = -10000;
     if (hadRoute) _mcuRouteChanges.add(false);
+  }
+
+  void _stopWiredMcuSession({bool releaseGestures = true}) {
+    if (!_networkSurface) stopMcuSession(releaseGestures: releaseGestures);
   }
 
   /// Releases held MCU touches, scrubs meters/overloads, and sends bank/channel
@@ -932,7 +901,7 @@ class MidiService {
     for (final event in _mcuSurface.beginBankShift(
       _stopwatch.elapsedMilliseconds,
     )) {
-      _mcuFeedback.add(event);
+      _emitMcuFeedback(event);
     }
     sendMcuSwitch(McuActionPayload.transport(action), pressed: true);
     return true;
@@ -982,7 +951,7 @@ class MidiService {
   void sendMcuSwitch(McuActionPayload target, {required bool pressed}) {
     if (_mcuProtocol case final protocol?) {
       outgoingRouter.processSingle(
-        'mcuNativeSink',
+        'surfaceSink',
         McuCodec.switchEvent(
           target,
           pressed,
@@ -996,7 +965,7 @@ class MidiService {
   void tapMcuSwitch(McuActionPayload target) {
     if (_mcuProtocol case final protocol?) {
       final timestamp = _stopwatch.elapsedMilliseconds;
-      outgoingRouter.process('mcuNativeSink', [
+      outgoingRouter.process('surfaceSink', [
         McuCodec.switchEvent(
           target,
           true,
@@ -1016,7 +985,7 @@ class MidiService {
   void sendMcuFader(int strip, int value, {bool isFinal = false}) {
     if (_mcuProtocol case final protocol?) {
       outgoingRouter.processSingle(
-        'mcuNativeSink',
+        'surfaceSink',
         McuCodec.faderPosition(
           strip,
           value,
@@ -1031,7 +1000,7 @@ class MidiService {
   void turnMcuVPot(int strip, int delta) {
     if (_mcuProtocol case final protocol?) {
       outgoingRouter.process(
-        'mcuNativeSink',
+        'surfaceSink',
         McuCodec.vPotTurn(
           strip,
           delta,
@@ -1048,6 +1017,9 @@ class MidiService {
       if (_isDisposed) return;
       if (message is SendPort) {
         _workerSendPort = message;
+        if (_genericInputEpoch != 0) {
+          message.send(('reset_input', _genericInputEpoch));
+        }
         if (_isPaused) {
           _workerSendPort!.send(('set_paused', true));
         }
@@ -1057,13 +1029,11 @@ class MidiService {
           }
           _queuedEvents.clear();
         }
-      } else if (message is (String, dynamic)) {
-        final type = message.$1;
-        final payload = message.$2;
-
-        if (type == 'state_update') {
-          _handleStateUpdate(payload as Map<String, dynamic>);
-        }
+      } else if (message case (
+        final int epoch,
+        final Map<String, dynamic> updates,
+      ) when epoch == _genericInputEpoch) {
+        _handleStateUpdate(updates);
       }
     });
 
@@ -1147,13 +1117,9 @@ class MidiService {
     // Add default root nodes for the DAG to process from
     outgoingRouter.addNode('source', SplitNode());
 
-    // Set up the NativeTransportSinkNode here
     outgoingRouter.addNode(
-      'nativeSink',
-      NativeTransportSinkNode(
-        channel: _channel,
-        useBackgroundWorker: useBackgroundWorker,
-      ),
+      'genericSink',
+      _GenericRouteSink(() => _genericSink),
     );
 
     // Loopback for local UI synchronization (e.g. Fader -> XY Pad)
@@ -1168,7 +1134,7 @@ class MidiService {
     );
 
     // Connect root to both sinks so events flow out to host AND loop back to UI
-    outgoingRouter.addEdge('source', 'nativeSink');
+    outgoingRouter.addEdge('source', 'genericSink');
     outgoingRouter.addEdge('source', 'uiSyncSink');
   }
 
@@ -1180,6 +1146,8 @@ class MidiService {
     dropMidiRouteStatus();
     dropMidiCiSession();
     stopMcuSession();
+    _networkRoute.dispose();
+    _networkMidiEvents.close();
     _mcuFeedback.close();
     _mcuRouteChanges.close();
     _mcuStatusChanges.close();
@@ -1195,10 +1163,7 @@ class MidiService {
     _workerReceivePort.close();
     _workerIsolate?.kill();
 
-    final nativeSink = outgoingRouter.getNode('nativeSink');
-    if (nativeSink is NativeTransportSinkNode) {
-      nativeSink.dispose();
-    }
+    _wiredSink.dispose();
     final uiSyncSink = outgoingRouter.getNode('uiSyncSink');
     if (uiSyncSink is UiStateSinkNode) {
       uiSyncSink.dispose();
@@ -1233,7 +1198,7 @@ class MidiService {
     int? inputPort,
     int? outputPort,
   }) async {
-    stopMcuSession();
+    _stopWiredMcuSession();
     dropAutoRoute();
     dropMidiCiSession();
     dropMidiRouteStatus();
@@ -1258,7 +1223,7 @@ class MidiService {
   }
 
   Future<void> disconnectDevice() async {
-    stopMcuSession();
+    _stopWiredMcuSession();
     dropAutoRoute();
     dropMidiCiSession();
     dropMidiRouteStatus();
@@ -1396,33 +1361,68 @@ class MidiService {
 
   /// Sends a momentary transport action without writing it to the feedback state.
   void sendTransportButton(ActionPayload payload, {required bool pressed}) {
+    _sendTransportButton(_genericSink, payload, pressed: pressed);
+  }
+
+  /// Captures the generic destination and generation at the header press.
+  VoidCallback? beginGenericHeaderTransport(ActionPayload payload) {
+    final destination = _genericSink;
+    final epoch = _wiredEpoch;
+    final networkId = _networkRoute.sourceId;
+    if (destination == _networkRoute && !_networkRoute.connected) return null;
+    sendTransportButton(payload, pressed: true);
+    return () {
+      if (_isDisposed) return;
+      final sameGeneration = destination == _wiredSink
+          ? identical(epoch, _wiredEpoch)
+          : _networkRoute.connected && networkId == _networkRoute.sourceId;
+      if (sameGeneration) {
+        if (identical(destination, _genericSink)) {
+          sendTransportButton(payload, pressed: false);
+        } else {
+          _sendTransportButton(destination, payload, pressed: false);
+        }
+      }
+    };
+  }
+
+  void _sendTransportButton(
+    SinkNode destination,
+    ActionPayload payload, {
+    required bool pressed,
+  }) {
     final value = pressed ? 127 : 0;
+    final List<MidiEvent> events;
     switch (payload) {
       case CcPayload(:final channel, :final cc, :final highResolution):
         if (channel < 0 || channel > 15 || cc < 0 || cc > 127) return;
         if (highResolution && cc < 32) {
-          _sendHighResolutionCcPair(
-            cc,
-            pressed ? 16383 : 0,
-            channel,
-            'nativeSink',
-            acceptFeedback: true,
-          );
-        } else {
-          outgoingRouter.processSingle(
-            'nativeSink',
+          events = [
             _voiceEvent(0xB0 | channel, cc, value, true, acceptFeedback: true),
-          );
+            _voiceEvent(
+              0xB0 | channel,
+              cc + 32,
+              value,
+              true,
+              acceptFeedback: true,
+            ),
+          ];
+        } else {
+          events = [
+            _voiceEvent(0xB0 | channel, cc, value, true, acceptFeedback: true),
+          ];
         }
       case NotePayload(:final channel, :final note):
         if (channel < 0 || channel > 15 || note < 0 || note > 127) return;
         final status = (pressed ? 0x90 : 0x80) | channel;
-        outgoingRouter.processSingle(
-          'nativeSink',
-          _voiceEvent(status, note, value, true, acceptFeedback: true),
-        );
+        events = [_voiceEvent(status, note, value, true, acceptFeedback: true)];
       default:
-        break;
+        return;
+    }
+    if (destination is NetworkMidi2Route) {
+      destination.sendEvents(events, momentary: true);
+    } else {
+      destination.execute(events);
     }
   }
 
@@ -1447,9 +1447,9 @@ class MidiService {
       remaining -= magnitude;
     }
     if (events.length == 1) {
-      outgoingRouter.processSingle('nativeSink', events.single);
+      outgoingRouter.processSingle('genericSink', events.single);
     } else {
-      outgoingRouter.process('nativeSink', events);
+      outgoingRouter.process('genericSink', events);
     }
   }
 
@@ -1803,7 +1803,7 @@ class ConnectedMidiDeviceNotifier extends Notifier<MidiConnectionState> {
         if (state.connectedDevice?.id == id || type == 'DISCONNECT') {
           final isTargetDevice = id == null || state.connectedDevice?.id == id;
           if (isTargetDevice) {
-            service.stopMcuSession(releaseGestures: false);
+            service._stopWiredMcuSession(releaseGestures: false);
             service.dropAutoRoute();
             service.dropMidiCiSession();
             service.dropMidiRouteStatus();
@@ -1854,7 +1854,7 @@ class ConnectedMidiDeviceNotifier extends Notifier<MidiConnectionState> {
           // Only trigger "Connection Lost" if we were actually connected to something.
           // This prevents the overlay from appearing on every app launch when no device is present.
           if (state.connectedDevice != null) {
-            service.stopMcuSession(releaseGestures: false);
+            service._stopWiredMcuSession(releaseGestures: false);
             service.dropAutoRoute();
             service.dropMidiCiSession();
             service.dropMidiRouteStatus();
@@ -2247,42 +2247,4 @@ MidiStatus resolveMidiStatus({
   }
 
   return MidiStatus.disconnected;
-}
-
-void _midiWorkerEntryPoint(SendPort mainSendPort) {
-  final receivePort = ReceivePort();
-  mainSendPort.send(receivePort.sendPort);
-
-  final incomingRouter = MidiRouter();
-  final uiStateSink = UiStateSinkNode(
-    useTimerOnly: true,
-    onStateUpdate: (batchUpdates) {
-      if (batchUpdates.isNotEmpty) {
-        mainSendPort.send(('state_update', batchUpdates));
-      }
-    },
-  );
-  incomingRouter.addNode('source', SplitNode());
-  incomingRouter.addNode('uiStateSink', uiStateSink);
-  incomingRouter.addEdge('source', 'uiStateSink');
-
-  receivePort.listen((message) {
-    if (message is (String, dynamic) && message.$1 == 'set_paused') {
-      uiStateSink.setPaused(message.$2 as bool);
-      return;
-    }
-    if (message is List<MidiEvent>) {
-      incomingRouter.process('source', message);
-      return;
-    }
-    final Int64List? data = switch (message) {
-      TransferableTypedData ttd => ttd.materialize().asInt64List(),
-      Int64List list => list,
-      _ => null,
-    };
-    if (data != null) {
-      final events = _LazyMidiEventList.decode(data);
-      if (events != null) incomingRouter.process('source', events);
-    }
-  });
 }

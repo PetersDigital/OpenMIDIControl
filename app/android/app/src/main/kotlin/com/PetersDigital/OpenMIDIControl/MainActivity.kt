@@ -46,6 +46,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private val mainScope = CoroutineScope(Dispatchers.Main + Job())
+    private var networkMidiBridge: NetworkMidi2AndroidBridge? = null
 
     private val CHANNEL = "com.petersdigital.openmidicontrol/midi"
     private val EVENTS_CHANNEL = "com.petersdigital.openmidicontrol/midi_events"
@@ -272,6 +273,11 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         activeInstance = this
+        networkMidiBridge?.close()
+        networkMidiBridge = NetworkMidi2AndroidBridge(
+            applicationContext,
+            flutterEngine.dartExecutor.binaryMessenger,
+        )
         
         // Ensure we don't leak instances or keep stale callbacks on engine re-attachment
         teardownMidiDeviceCallback()
@@ -1178,15 +1184,28 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        networkMidiBridge?.setForeground(true)
         // Signal readiness to services that may have been throttled during pause
         activeInstance = this
     }
 
     override fun onPause() {
+        networkMidiBridge?.setForeground(false)
         // We do NOT teardown MIDI here to ensure persistent background connectivity,
         // but we invalidate the instance to prevent UI-bound callbacks from firing.
         // The core MIDI transport (Isolates/Coroutines) remains active.
         super.onPause()
+    }
+
+    override fun onStop() {
+        networkMidiBridge?.onBackground()
+        super.onStop()
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        networkMidiBridge?.close()
+        networkMidiBridge = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onTrimMemory(level: Int) {
@@ -1194,6 +1213,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        networkMidiBridge?.close()
+        networkMidiBridge = null
         mainThreadHandler.removeCallbacksAndMessages(null)
         eventSink = null
         stopControlDispatch()

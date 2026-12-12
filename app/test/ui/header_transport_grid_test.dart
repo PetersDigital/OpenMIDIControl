@@ -116,12 +116,12 @@ void main() {
           .read(headerTransportMappingsProvider.notifier)
           .ensureLoaded();
       expect(
-        await container.read(midiProtocolModeProvider.future),
-        MidiProtocolMode.generic,
+        await container.read(midiRouteBindingsProvider.future),
+        defaultMidiRouteBindings,
       );
       await container
-          .read(midiProtocolModeProvider.notifier)
-          .setMode(MidiProtocolMode.mcu);
+          .read(midiRouteBindingsProvider.notifier)
+          .setSurface(McuSurfaceRoute.wired);
 
       await tester.pumpWidget(
         UncontrolledProviderScope(
@@ -163,11 +163,14 @@ void main() {
       );
       await held.cancel();
       expect(packets, hasLength(9));
-      expect(prefs.getString(MidiProtocolModeNotifier.storageKey), 'mcu');
+      expect(prefs.getStringList(MidiRouteBindingsNotifier.storageKey), [
+        'wired',
+        'wired',
+      ]);
 
       await container
-          .read(midiProtocolModeProvider.notifier)
-          .setMode(MidiProtocolMode.generic);
+          .read(midiRouteBindingsProvider.notifier)
+          .setSurface(McuSurfaceRoute.disabled);
       await tester.pumpAndSettle();
       await tester.tap(find.bySemanticsLabel('Play'));
       expect(packets.sublist(9).expand((batch) => batch), [

@@ -31,7 +31,7 @@ void main() {
     'restored MCU preference opens the route when the MIDI port reconnects',
     () async {
       SharedPreferences.setMockInitialValues({
-        MidiProtocolModeNotifier.storageKey: 'mcu',
+        MidiRouteBindingsNotifier.legacyStorageKey: 'mcu',
       });
       int? connectedGeneration;
       var nextGeneration = 40;
@@ -53,8 +53,8 @@ void main() {
       addTearDown(container.dispose);
 
       expect(
-        await container.read(midiProtocolModeProvider.future),
-        MidiProtocolMode.mcu,
+        (await container.read(midiRouteBindingsProvider.future)).surface,
+        McuSurfaceRoute.wired,
       );
       expect(service.hasMcuRoute, isFalse);
       expect(await service.connectToDevice('usb'), isTrue);
@@ -63,6 +63,39 @@ void main() {
       expect(service.hasMcuRoute, isFalse);
       expect(await service.connectToDevice('usb'), isTrue);
       expect(service.hasMcuRoute, isTrue);
+    },
+  );
+
+  test(
+    'migrates wired Auto once and persists independent route selections',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        MidiRouteBindingsNotifier.legacyStorageKey: 'auto',
+      });
+      final service = MidiService(useBackgroundWorker: false);
+      addTearDown(service.dispose);
+      final container = ProviderContainer(
+        overrides: [midiServiceProvider.overrideWithValue(service)],
+      );
+      addTearDown(container.dispose);
+      expect(await container.read(midiRouteBindingsProvider.future), (
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.wiredAuto,
+      ));
+      final notifier = container.read(midiRouteBindingsProvider.notifier);
+      await Future.wait([
+        notifier.setGeneric(GenericMidiRoute.network),
+        notifier.setSurface(McuSurfaceRoute.wired),
+      ]);
+      expect(service.routeBindings, (
+        generic: GenericMidiRoute.network,
+        surface: McuSurfaceRoute.wired,
+      ));
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getStringList(MidiRouteBindingsNotifier.storageKey), [
+        'network',
+        'wired',
+      ]);
     },
   );
 

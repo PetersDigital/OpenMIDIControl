@@ -1,0 +1,77 @@
+{
+  "source": "Windows 11 26H2 26300.9818, NET2UDP 1.0.0.4, IPv4 loopback",
+  "datagrams": [
+    {
+      "scenario": "probe invitation to Windows host",
+      "hex": "4d494449 01070400 4f4d4320 47617465 20302050 726f6265 4f4d432d 47415445 2d300000",
+      "expected": [{"type": "invitation", "specific": "0400", "words": ["4f4d4320", "47617465", "20302050", "726f6265", "4f4d432d", "47415445", "2d300000"]}]
+    },
+    {
+      "scenario": "Windows host requests operator approval",
+      "hex": "4d494449 110b0600 4f4d4320 47617465 20302041 7070726f 76616c20 486f7374 4f4d432d 47415445 302d4150 50524f56 414c0000",
+      "expected": [{"type": "pending", "specific": "0600", "words": ["4f4d4320", "47617465", "20302041", "7070726f", "76616c20", "486f7374", "4f4d432d", "47415445", "302d4150", "50524f56", "414c0000"]}]
+    },
+    {
+      "scenario": "Windows host accepts after operator approval",
+      "hex": "4d494449 100b0600 4f4d4320 47617465 20302041 7070726f 76616c20 486f7374 4f4d432d 47415445 302d4150 50524f56 414c0000",
+      "expected": [{"type": "accepted", "specific": "0600", "words": ["4f4d4320", "47617465", "20302041", "7070726f", "76616c20", "486f7374", "4f4d432d", "47415445", "302d4150", "50524f56", "414c0000"]}]
+    },
+    {
+      "scenario": "Windows host refuses after operator denial",
+      "hex": "4d494449 f0084200 54686520 696e7669 74617469 6f6e2077 6173206e 6f742061 7070726f 7665642e",
+      "expected": [{"type": "bye", "specific": "4200", "words": ["54686520", "696e7669", "74617469", "6f6e2077", "6173206e", "6f742061", "7070726f", "7665642e"]}]
+    },
+    {
+      "scenario": "Windows endpoint discovery at sequence zero, also returned on retransmit",
+      "hex": "4d494449 ff040000 f0000101 0000001f 00000000 00000000",
+      "expected": [{"type": "ump-data", "specific": "0000", "words": ["f0000101", "0000001f", "00000000", "00000000"]}]
+    },
+    {
+      "scenario": "probe requests one UMP Data command starting at sequence zero",
+      "hex": "4d494449 80010000 00010000",
+      "expected": [{"type": "retransmit-request", "specific": "0000", "words": ["00010000"]}]
+    },
+    {
+      "scenario": "probe declares one static block and sends endpoint metadata",
+      "hex": "4d494449 ff180000 f0010101 81000200 00000000 00000000 f0020000 007c0000 01000100 00000000 f4034f4d 43204761 74652030 2050726f fc036265 00000000 00000000 00000000 f0044f4d 432d4741 54452d30 00000000 f0060200 00000000 00000000 00000000",
+      "expected": [{"type": "ump-data", "specific": "0000", "words": ["f0010101", "81000200", "00000000", "00000000", "f0020000", "007c0000", "01000100", "00000000", "f4034f4d", "43204761", "74652030", "2050726f", "fc036265", "00000000", "00000000", "00000000", "f0044f4d", "432d4741", "54452d30", "00000000", "f0060200", "00000000", "00000000", "00000000"]}]
+    },
+    {
+      "scenario": "Windows host requests all Function Block info and names after Endpoint Info",
+      "hex": "4d494449 ff040000 f0000101 0000001f 00000000 00000000 ff040001 f010ff03 00000000 00000000 00000000",
+      "expected": [
+        {"type": "ump-data", "specific": "0000", "words": ["f0000101", "0000001f", "00000000", "00000000"]},
+        {"type": "ump-data", "specific": "0001", "words": ["f010ff03", "00000000", "00000000", "00000000"]}
+      ]
+    },
+    {
+      "scenario": "probe replies with bidirectional Function Block zero on group zero",
+      "hex": "4d494449 ff080001 f0118003 00010000 00000000 00000000 f0120050 726f6265 2047726f 75700000",
+      "expected": [{"type": "ump-data", "specific": "0001", "words": ["f0118003", "00010000", "00000000", "00000000", "f0120050", "726f6265", "2047726f", "75700000"]}]
+    },
+    {
+      "scenario": "Windows client sends exact pitch bend after two empty FEC commands",
+      "hex": "4d494449 ff000009 ff00000a ff02000b 40e00000 80000002",
+      "expected": [
+        {"type": "ump-data", "specific": "0009", "words": []},
+        {"type": "ump-data", "specific": "000a", "words": []},
+        {"type": "ump-data", "specific": "000b", "words": ["40e00000", "80000002"]}
+      ]
+    },
+    {
+      "scenario": "probe sends exact pitch bend received by Windows monitor",
+      "hex": "4d494449 ff020000 40e00000 80000001",
+      "expected": [{"type": "ump-data", "specific": "0000", "words": ["40e00000", "80000001"]}]
+    },
+    {
+      "scenario": "peer replies to the probe ping",
+      "hex": "4d494449 21010000 00000001",
+      "expected": [{"type": "ping-reply", "specific": "0000", "words": ["00000001"]}]
+    },
+    {
+      "scenario": "peer acknowledges teardown",
+      "hex": "4d494449 f1000000",
+      "expected": [{"type": "bye-reply", "specific": "0000", "words": []}]
+    }
+  ]
+}
