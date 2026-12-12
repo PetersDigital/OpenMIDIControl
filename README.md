@@ -17,8 +17,8 @@ OpenMIDIControl is a performance-first, multi-touch MIDI control surface.
 
 ## Current Status
 
-- **v0.5.2** is the current released milestone (**MCU Displays, Metering & Bank Feedback**), adding Mackie LCD scribble-strip decoding, 12-segment channel metering with latched overload, V-Pot LED rings/timecode display, 4-track/8-track `McuMixerSurface` with `±4`/`±8` clamped-bank navigation, and in-bank Auto-Follow with `FOLLOW`/`LOCKED` + active-touch veto (MCU-only; HUI support dropped). See the [qualification findings](docs/V0.5.2_QUALIFICATION_FINDINGS.md) for bench results and deferred items.
-- Next focus is [**v0.6.0 Network MIDI 2.0 & Dual-Route Transports**](docs/V0.7.x-V0.8.x_IMPLEMENTATION.md#v060--network-midi-20--dual-route-transports), with Generic MIDI over USB and MCU over Network MIDI 2.0 (UDP + DNS-SD). Optional BLE MIDI is planned for v0.6.1.
+- **v0.6.0** is the current released milestone (**Network MIDI 2.0 & Dual-Route Transports**), supporting Generic MIDI over USB alongside MCU over Network MIDI 2.0 (UDP + DNS-SD), remembered hosts with automatic reconnect, and independent route status in the Connection Island. On Android, select the Windows host in **MIDI Ports Configuration** and set **Surface (MCU) Route** to **Network MIDI 2.0**. See the [qualification results](docs/V0.7.x-V0.8.x_IMPLEMENTATION.md#release-qualification) for tested configurations and reconnect limitations.
+- Next focus: **v0.7.0** (**Open Host Protocol (`OMC-HP`), Macro Engine & Reference DAW Adapters**), with optional BLE MIDI tracked for `v0.6.1`.
 - See [IMPLEMENTATION.md](IMPLEMENTATION.md) for the detailed phased roadmap.
 
 ## Core Docs
