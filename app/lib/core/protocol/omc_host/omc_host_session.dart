@@ -156,6 +156,23 @@ final class OmcHostSession {
       sequence: allocateSequence(),
       payload: payload,
     );
+    if (payload is OmcSnapshotRequestPayload) {
+      if (_inflight[OmcHostLane.metadata]?.envelope.type ==
+          OmcHostMessageType.snapshotRequest) {
+        _inflight.remove(OmcHostLane.metadata);
+      }
+      _metadataQueue.removeWhere(
+        (pending) => pending.type == OmcHostMessageType.snapshotRequest,
+      );
+    } else if (payload is OmcPingPayload) {
+      if (_inflight[OmcHostLane.control]?.envelope.type ==
+          OmcHostMessageType.ping) {
+        _inflight.remove(OmcHostLane.control);
+      }
+      _controlQueue.removeWhere(
+        (pending) => pending.type == OmcHostMessageType.ping,
+      );
+    }
     if (payload.type.defaultLane == OmcHostLane.control) {
       if (immediatePreempt) {
         _controlQueue.addFirst(envelope);
@@ -348,6 +365,14 @@ final class OmcHostSession {
       }
     }
 
+    if (payload is OmcSnapshotBeginPayload ||
+        payload is OmcSnapshotEndPayload) {
+      if (_inflight[OmcHostLane.metadata]?.envelope.type ==
+          OmcHostMessageType.snapshotRequest) {
+        _inflight.remove(OmcHostLane.metadata);
+      }
+    }
+
     if (payload is OmcCapabilitiesPayload) {
       _capabilities = payload.capabilities;
     }
@@ -386,12 +411,19 @@ final class OmcHostSession {
   ({List<int> retryUmp, List<OmcHostSessionEvent> events}) pollRetries(
     int nowMs, {
     int group = 0,
+    bool skipCoordinatorManaged = false,
   }) {
     final retryUmp = <int>[];
     final events = <OmcHostSessionEvent>[];
     final expiredLanes = <OmcHostLane>[];
 
     _inflight.forEach((lane, pending) {
+      if (skipCoordinatorManaged &&
+          (pending.envelope.type == OmcHostMessageType.ping ||
+              pending.envelope.type == OmcHostMessageType.hello ||
+              pending.envelope.type == OmcHostMessageType.snapshotRequest)) {
+        return;
+      }
       final backoffMs = baseRetryMs * pending.attempts;
       if (nowMs - pending.sentAtMs < backoffMs) return;
       if (pending.attempts >= maxAttempts) {

@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/models/action_payload.dart';
 import '../core/models/midi_route_bindings.dart';
 import '../core/protocol/mcu/mcu_codec.dart';
+import '../core/protocol/mixer/mixer_state.dart';
 import 'global_ui_scale_state.dart';
 import 'header_transport_state.dart';
 import 'midi_service.dart';
@@ -24,7 +25,8 @@ import 'midi_settings_state.dart'
         mcuRouteActiveProvider,
         mcuSessionStatusProvider,
         midiRouteBindingsProvider,
-        midiRouteStatusProvider;
+        midiRouteStatusProvider,
+        sharedMixerStateProvider;
 import 'network_midi2_connection_state.dart';
 import 'performance_ticker_mixin.dart';
 import 'layout_document_state.dart';
@@ -1019,6 +1021,9 @@ class _DynamicConnectionIslandState
     final mcuStatus = surface == 'MCU'
         ? ref.watch(mcuSessionStatusProvider).value
         : null;
+    final omcStatus = surface == 'OMC-HP'
+        ? ref.watch(sharedMixerStateProvider).value?.session.status
+        : null;
     final bindings = ref.watch(midiRouteBindingsProvider).value;
     final networkPhase = Platform.isAndroid
         ? ref.watch(_islandNetworkPhase)
@@ -1054,9 +1059,20 @@ class _DynamicConnectionIslandState
       NetworkMidi2ConnectionPhase.unexpectedPeer => 'Network host changed',
       _ => 'Network offline',
     };
+    final omcHostSuffix = switch (omcStatus) {
+      MixerSessionStatus.waitingForAdapter => ' · Waiting for host',
+      MixerSessionStatus.negotiating => ' · Negotiating',
+      MixerSessionStatus.synchronizing => ' · Syncing',
+      MixerSessionStatus.ready => ' · Ready',
+      MixerSessionStatus.recovering => ' · Recovering',
+      MixerSessionStatus.incompatible => ' · Incompatible',
+      _ => '',
+    };
     final splitRouteText = [
       'Generic ${networkGeneric ? networkLabel : wiredLabel}',
-      if (networkSurface || surface == 'MCU')
+      if (surface == 'OMC-HP')
+        'OMC-HP ${networkSurface ? networkLabel : wiredLabel}$omcHostSuffix'
+      else if (networkSurface || surface == 'MCU')
         'MCU ${networkSurface ? networkLabel : wiredLabel}'
       else if (approval)
         networkLabel,
@@ -1067,7 +1083,7 @@ class _DynamicConnectionIslandState
         ? statusText
         : '$surface · ${route.protocol.label}'
               '${route.isUmp ? ' UMP' : ''} · ${route.transport}'
-              '${mcuStatus == McuSessionStatus.awaitingFeedback ? ' · Waiting for host' : ''}';
+              '${surface == 'OMC-HP' ? omcHostSuffix : (mcuStatus == McuSessionStatus.awaitingFeedback ? ' · Waiting for host' : '')}';
 
     final indicatorColor = switch (networkPhase) {
       NetworkMidi2ConnectionPhase.waitingForApproval => const Color(0xFFFFCA28),

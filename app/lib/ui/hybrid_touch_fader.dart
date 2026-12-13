@@ -91,6 +91,7 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
   SpringSimulation? _springSimulation;
   int? _lastPolledValue;
   bool _hasMcuPosition = false;
+  String? _heldTrackId;
   ProviderSubscription<LayoutControl?>? _layoutSubscription;
 
   Timer? _stateDebounceTimer;
@@ -248,7 +249,19 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
       addManagedSubscription(
         ref.listenManual(sharedMixerStripProvider(strip), (_, next) {
           if (next is AsyncData && widget.isActive) {
-            final volume = next.value?.volume;
+            final nextStrip = next.value;
+            if (_midiAction.holdsMcuFader &&
+                _heldTrackId != null &&
+                _heldTrackId!.isNotEmpty &&
+                (nextStrip == null ||
+                    !nextStrip.present ||
+                    nextStrip.trackId != _heldTrackId)) {
+              _finishGesture();
+              _batchStateUpdate({'isDragging': false});
+              _restoreFeedback();
+              return;
+            }
+            final volume = nextStrip?.volume;
             if (volume != null &&
                 volume.isAvailable &&
                 (_hasMcuPosition ||
@@ -339,6 +352,7 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
   }
 
   void _finishGesture() {
+    _heldTrackId = null;
     _midiAction.end(
       mcuPosition: _isCatchingUp ? null : _animationController.value,
     );
@@ -374,6 +388,9 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
     if (_payload is NotePayload ||
         _payload is RelativeCcPayload ||
         _mcuFaderStrip != null) {
+      if (_mcuFaderStrip case final strip?) {
+        _heldTrackId = ref.read(sharedMixerStripProvider(strip)).value?.trackId;
+      }
       _midiAction.begin(
         ref.read(midiServiceProvider),
         _payload,

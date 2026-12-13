@@ -5,6 +5,7 @@ import 'dart:io' show Platform;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/protocol/mixer/mixer_state.dart';
 import '../core/protocol/ump/ump_endpoint_session.dart';
 import 'diagnostics/diagnostics_console.dart';
 import 'midi_service.dart';
@@ -39,6 +40,12 @@ class MidiSettingsScreen extends ConsumerWidget {
     final mcuStatus =
         surface == McuSurfaceRoute.wired || surface == McuSurfaceRoute.network
         ? ref.watch(mcuSessionStatusProvider).value
+        : null;
+    final omcStatus =
+        effectiveProtocol == SurfaceProtocol.openHostProtocol &&
+            (surface == McuSurfaceRoute.wired ||
+                surface == McuSurfaceRoute.network)
+        ? ref.watch(sharedMixerStateProvider).value?.session.status
         : null;
     final String? autoStatus;
     if (surface == McuSurfaceRoute.wiredAuto) {
@@ -218,12 +225,30 @@ class MidiSettingsScreen extends ConsumerWidget {
             subtitle:
                 surface == McuSurfaceRoute.wired ||
                     surface == McuSurfaceRoute.network
-                ? Text(switch (mcuStatus) {
-                    McuSessionStatus.awaitingFeedback =>
-                      'MCU port open. Waiting for host feedback.',
-                    McuSessionStatus.hostResponding => 'MCU host responding',
-                    _ => 'Connect a compatible bidirectional MIDI port',
-                  })
+                ? effectiveProtocol == SurfaceProtocol.openHostProtocol
+                      ? Text(switch (omcStatus) {
+                          MixerSessionStatus.waitingForRoute =>
+                            'OMC-HP enabled · Waiting for route',
+                          MixerSessionStatus.negotiating =>
+                            'OMC-HP route open · Negotiating adapter',
+                          MixerSessionStatus.waitingForAdapter =>
+                            'OMC-HP route open · Waiting for DAW adapter',
+                          MixerSessionStatus.synchronizing =>
+                            'OMC-HP adapter connected · Synchronizing mixer',
+                          MixerSessionStatus.ready => 'OMC-HP host ready',
+                          MixerSessionStatus.recovering =>
+                            'OMC-HP recovering session',
+                          MixerSessionStatus.incompatible =>
+                            'OMC-HP incompatible adapter version',
+                          _ => 'Connect a compatible OMC-HP MIDI endpoint',
+                        })
+                      : Text(switch (mcuStatus) {
+                          McuSessionStatus.awaitingFeedback =>
+                            'MCU port open. Waiting for host feedback.',
+                          McuSessionStatus.hostResponding =>
+                            'MCU host responding',
+                          _ => 'Connect a compatible bidirectional MIDI port',
+                        })
                 : autoStatus == null
                 ? null
                 : Text(autoStatus),

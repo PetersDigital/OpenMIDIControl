@@ -20,6 +20,35 @@ final class OmcHostMixerAdapter {
 
   MixerState get state => _state;
 
+  MixerState setSessionStatus(
+    MixerSessionStatus status, {
+    int? sessionId,
+    int? routeGeneration,
+    bool clearRouteGeneration = false,
+    String? detail,
+    bool clearStrips = false,
+    int nowMs = 0,
+  }) {
+    _state = _state.copyWith(
+      session: _state.session.copyWith(
+        status: status,
+        protocol: SurfaceProtocol.openHostProtocol,
+        sessionId: sessionId,
+        routeGeneration: routeGeneration,
+        clearRouteGeneration: clearRouteGeneration,
+        detail: detail,
+      ),
+      strips: clearStrips
+          ? List<MixerStripState>.generate(
+              MixerState.totalSlots,
+              (i) => MixerStripState(slot: i),
+            )
+          : null,
+      updatedAtMs: nowMs,
+    );
+    return _state;
+  }
+
   MixerState applySessionEvent(
     OmcHostSessionEvent event, {
     OmcHostSessionLifecycle? lifecycle,

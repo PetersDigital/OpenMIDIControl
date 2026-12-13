@@ -142,14 +142,29 @@ final class SurfaceActionDispatcher {
   final OmcHostSession _omcSession;
   final Map<int, SurfaceGestureLease> _activeGestures =
       <int, SurfaceGestureLease>{};
+  final Map<int, int> _leaseLastUpdatedMs = <int, int>{};
 
   static int _leaseKey(OmcHostDomain domain, int slot, int paramIndex) =>
       ((domain.id & 0xFF) << 16) | ((slot & 0xFF) << 8) | (paramIndex & 0xFF);
 
+  bool get hasAnyLease => _activeGestures.isNotEmpty;
+
+  List<SurfaceGestureLease> get activeLeases =>
+      List<SurfaceGestureLease>.unmodifiable(_activeGestures.values);
+
+  SurfaceGestureLease? leaseFor(
+    OmcHostDomain domain,
+    int slot,
+    int paramIndex,
+  ) => _activeGestures[_leaseKey(domain, slot, paramIndex)];
+
   bool hasLease(OmcHostDomain domain, int slot, int paramIndex) =>
       _activeGestures.containsKey(_leaseKey(domain, slot, paramIndex));
 
-  void clearLeases() => _activeGestures.clear();
+  void clearLeases() {
+    _activeGestures.clear();
+    _leaseLastUpdatedMs.clear();
+  }
 
   /// Acquires gesture ownership bound to [routeGeneration], [hostSessionId], and [trackId].
   SurfaceDispatchResult beginGesture({
@@ -180,6 +195,7 @@ final class SurfaceActionDispatcher {
       paramIndex: paramIndex,
       owner: owner,
     );
+    _leaseLastUpdatedMs[key] = nowMs;
 
     if (protocol == SurfaceProtocol.mackieControl) {
       if (domain == OmcHostDomain.mixer && paramIndex == 0) {
@@ -242,6 +258,7 @@ final class SurfaceActionDispatcher {
       requester: owner,
     )) {
       _activeGestures.remove(key);
+      _leaseLastUpdatedMs.remove(key);
       return const SurfaceDispatchResult(
         rejected: true,
         rejectionReason:
@@ -249,6 +266,7 @@ final class SurfaceActionDispatcher {
       );
     }
     _activeGestures.remove(key);
+    _leaseLastUpdatedMs.remove(key);
 
     if (protocol == SurfaceProtocol.mackieControl) {
       if (domain == OmcHostDomain.mixer && paramIndex == 0) {
@@ -317,6 +335,10 @@ final class SurfaceActionDispatcher {
               rejected: true,
               rejectionReason: 'Active fader gesture target changed',
             );
+          }
+          if (lease != null) {
+            _leaseLastUpdatedMs[_leaseKey(OmcHostDomain.mixer, strip, 0)] =
+                nowMs;
           }
         }
         final clamped = value14.clamp(0, 16383);
@@ -521,5 +543,92 @@ final class SurfaceActionDispatcher {
           ],
         );
     }
+  }
+
+  /// Releases all currently tracked gesture leases (e.g., disconnect or cancel).
+  List<MidiEvent> releaseAllLeases({
+    required SurfaceProtocol protocol,
+    required int nowMs,
+    int group = 0,
+    bool cancelled = true,
+    bool emitRelease = true,
+    int fallbackValue14 = 0,
+  }) {
+    if (_activeGestures.isEmpty) return const <MidiEvent>[];
+    final entries = _activeGestures.entries.toList(growable: false);
+    _activeGestures.clear();
+    _leaseLastUpdatedMs.clear();
+    if (!emitRelease) return const <MidiEvent>[];
+
+    final out = <MidiEvent>[];
+    for (final entry in entries) {
+      final lease = entry.value;
+      if (protocol == SurfaceProtocol.mackieControl) {
+        if (lease.domain == OmcHostDomain.mixer && lease.paramIndex == 0) {
+          out.add(
+            McuCodec.switchEvent(
+              McuActionPayload.fader(lease.slot),
+              false,
+              timestamp: nowMs,
+              group: group,
+            ),
+          );
+        }
+      } else {
+        final words = _omcSession.flushImmediateRelease(
+          domain: lease.domain,
+          slot: lease.slot,
+          paramIndex: lease.paramIndex,
+          finalValue14: fallbackValue14,
+          cancelled: cancelled,
+          nowMs: nowMs,
+          group: group,
+        );
+        for (final w in words) {
+          out.add(MidiEvent(w, nowMs, isFinal: true));
+        }
+      }
+    }
+    return out;
+  }
+
+  /// Expires leases whose last activity exceeded [timeoutMs] to recover abandoned touches.
+  List<MidiEvent> expireAbandonedLeases({
+    required int nowMs,
+    required int timeoutMs,
+    required SurfaceProtocol protocol,
+    int group = 0,
+    int fallbackValue14 = 0,
+  }) {
+    if (_activeGestures.isEmpty) return const <MidiEvent>[];
+    final expiredKeys = <int>[];
+    for (final entry in _activeGestures.entries) {
+      final lastMs = _leaseLastUpdatedMs[entry.key] ?? nowMs;
+      if (nowMs - lastMs >= timeoutMs) {
+        expiredKeys.add(entry.key);
+      }
+    }
+    if (expiredKeys.isEmpty) return const <MidiEvent>[];
+
+    final out = <MidiEvent>[];
+    for (final key in expiredKeys) {
+      final lease = _activeGestures.remove(key)!;
+      _leaseLastUpdatedMs.remove(key);
+      if (protocol == SurfaceProtocol.openHostProtocol) {
+        final words = _omcSession.flushImmediateRelease(
+          domain: lease.domain,
+          slot: lease.slot,
+          paramIndex: lease.paramIndex,
+          finalValue14: fallbackValue14,
+          cancelled: true,
+          nowMs: nowMs,
+          group: group,
+        );
+        for (final w in words) {
+          out.add(MidiEvent(w, nowMs, isFinal: true));
+        }
+      }
+    }
+    return out;
   }
 }

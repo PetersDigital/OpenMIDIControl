@@ -83,6 +83,8 @@ extension _MidiServiceIngress on MidiService {
     _networkMidiEvents.add(events);
     if (_mcuProtocol?.sourceId == events.first.sourceId) {
       _mcuIngress.process('protocol', events);
+    } else if (_omcProtocol?.sourceId == events.first.sourceId) {
+      _mcuIngress.process('omcProtocol', events);
     } else if (_bindings.generic == GenericMidiRoute.network) {
       _dispatchNetworkGenericIncoming(events);
     }
@@ -170,6 +172,8 @@ extension _MidiServiceIngress on MidiService {
 
       if (_mcuProtocol?.sourceId == batch._sourceId) {
         _mcuIngress.process('protocol', batch);
+      } else if (_omcProtocol?.sourceId == batch._sourceId) {
+        _mcuIngress.process('omcProtocol', batch);
       } else if (_bindings.generic == GenericMidiRoute.wired) {
         _dispatchGenericIncoming(batch);
       }
