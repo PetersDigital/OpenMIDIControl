@@ -31,6 +31,10 @@ class MidiSettingsScreen extends ConsumerWidget {
     final route = ref.watch(midiRouteStatusProvider).value;
     final midiDevicesAsyncValue = ref.watch(midiDevicesProvider);
     final bindings = ref.watch(midiRouteBindingsProvider).value;
+    final protocolBindings =
+        ref.watch(surfaceProtocolBindingsProvider).value ??
+        defaultSurfaceProtocolBindings;
+    final effectiveProtocol = ref.watch(effectiveSurfaceProtocolProvider);
     final surface = bindings?.surface;
     final mcuStatus =
         surface == McuSurfaceRoute.wired || surface == McuSurfaceRoute.network
@@ -55,6 +59,22 @@ class MidiSettingsScreen extends ConsumerWidget {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Could not save the MIDI route.')),
+          );
+        }
+      }
+    }
+
+    Future<void> saveProtocol(
+      Future<void> Function(SurfaceProtocolBindingsNotifier) save,
+    ) async {
+      try {
+        await save(ref.read(surfaceProtocolBindingsProvider.notifier));
+      } catch (_) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Could not save the Surface protocol.'),
+            ),
           );
         }
       }
@@ -236,6 +256,55 @@ class MidiSettingsScreen extends ConsumerWidget {
                     },
             ),
           ),
+          if (surface == McuSurfaceRoute.wired ||
+              surface == McuSurfaceRoute.network ||
+              surface == McuSurfaceRoute.wiredAuto)
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+              title: const Text('Surface Protocol'),
+              subtitle: Text(
+                surface == McuSurfaceRoute.wiredAuto
+                    ? 'Wired Auto preserves Mackie Control detection'
+                    : surface == McuSurfaceRoute.network
+                    ? 'Protocol preference for Network MIDI 2.0 Surface'
+                    : 'Protocol preference for Wired Surface',
+              ),
+              trailing: DropdownButton<SurfaceProtocol>(
+                value: surface == McuSurfaceRoute.wiredAuto
+                    ? SurfaceProtocol.mackieControl
+                    : surface == McuSurfaceRoute.network
+                    ? protocolBindings.network
+                    : protocolBindings.wired,
+                items: const [
+                  DropdownMenuItem(
+                    value: SurfaceProtocol.mackieControl,
+                    child: Text('Mackie Control'),
+                  ),
+                  DropdownMenuItem(
+                    value: SurfaceProtocol.openHostProtocol,
+                    child: Text('Open Host Protocol'),
+                  ),
+                ],
+                onChanged: surface == McuSurfaceRoute.wiredAuto
+                    ? null
+                    : (protocol) {
+                        if (protocol == null) return;
+                        saveProtocol((notifier) {
+                          return surface == McuSurfaceRoute.network
+                              ? notifier.setNetwork(protocol)
+                              : notifier.setWired(protocol);
+                        });
+                      },
+              ),
+            ),
+          if (effectiveProtocol == SurfaceProtocol.openHostProtocol)
+            const Padding(
+              padding: EdgeInsets.only(left: 4, right: 4, bottom: 8),
+              child: Text(
+                'OMC-HP negotiates exclusively on the configured Surface route.',
+                style: TextStyle(color: Color(0xFFA6C9F8), fontSize: 12),
+              ),
+            ),
           if (Platform.isAndroid) const NetworkMidi2ConnectionPanel(),
           Builder(
             builder: (ctx) {

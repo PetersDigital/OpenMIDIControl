@@ -26,6 +26,12 @@ import '../core/protocol/mcu/mcu_meter_state.dart';
 import '../core/protocol/mcu/mcu_surface_controller.dart';
 import '../core/protocol/mcu/mcu_timecode_state.dart';
 import '../core/protocol/mcu/mcu_protocol_node.dart';
+import '../core/protocol/mixer/mcu_mixer_adapter.dart';
+import '../core/protocol/mixer/mixer_state.dart';
+import '../core/protocol/mixer/omc_host_mixer_adapter.dart';
+import '../core/protocol/omc_host/omc_host_protocol_node.dart';
+import '../core/protocol/omc_host/omc_host_session.dart';
+import '../core/protocol/omc_host/omc_host_snapshot.dart';
 import '../core/router/midi_router.dart';
 import '../core/router/nodes/native_transport_sink_node.dart';
 import '../core/router/nodes/sink_node.dart';
@@ -229,12 +235,16 @@ class MidiService {
   );
   final _networkMidiEvents = StreamController<List<MidiEvent>>.broadcast();
   var _bindings = defaultMidiRouteBindings;
+  var _surfaceProtocols = defaultSurfaceProtocolBindings;
   var _wiredEpoch = Object();
   bool _networkSurface = false;
   int _genericInputEpoch = 0;
   String? _genericNetworkSource;
 
   MidiRouteBindings get routeBindings => _bindings;
+  SurfaceProtocolBindings get surfaceProtocols => _surfaceProtocols;
+  SurfaceProtocol? get effectiveSurfaceProtocol =>
+      resolveSurfaceProtocol(_bindings, _surfaceProtocols);
   Object? get mcuRouteToken => _mcuProtocol;
   Stream<NetworkMidi2PortStatus?> watchNetworkMidiRoute() =>
       _networkRoute.watchStatus();
@@ -273,20 +283,46 @@ class MidiService {
       _invalidateGenericInput();
     }
     if (previous.surface == bindings.surface) return;
+    await _reconfigureSurfaceRoute();
+  }
+
+  Future<void> setSurfaceProtocolBindings(
+    SurfaceProtocolBindings protocols,
+  ) async {
+    if (_isDisposed || _surfaceProtocols == protocols) return;
+    final previousProtocol = effectiveSurfaceProtocol;
+    _surfaceProtocols = protocols;
+    final nextProtocol = effectiveSurfaceProtocol;
+    if (previousProtocol == nextProtocol) {
+      _emitSharedMixerState();
+      return;
+    }
+    await _reconfigureSurfaceRoute();
+  }
+
+  Future<void> _reconfigureSurfaceRoute() async {
     stopMcuSession();
     dropAutoRoute();
-    _mcuModeRequested = bindings.surface == McuSurfaceRoute.wired;
-    _autoModeRequested = bindings.surface == McuSurfaceRoute.wiredAuto;
-    switch (bindings.surface) {
+    final protocol = effectiveSurfaceProtocol;
+    _mcuModeRequested =
+        _bindings.surface == McuSurfaceRoute.wired &&
+        protocol == SurfaceProtocol.mackieControl;
+    _autoModeRequested = _bindings.surface == McuSurfaceRoute.wiredAuto;
+    switch (_bindings.surface) {
       case McuSurfaceRoute.disabled:
         break;
       case McuSurfaceRoute.wired:
-        await startMcuSession();
+        if (protocol == SurfaceProtocol.mackieControl) {
+          await startMcuSession();
+        }
       case McuSurfaceRoute.wiredAuto:
         await _startAutoRoute();
       case McuSurfaceRoute.network:
-        _onNetworkStatus(_networkRoute.status);
+        if (protocol == SurfaceProtocol.mackieControl) {
+          _onNetworkStatus(_networkRoute.status);
+        }
     }
+    _emitSharedMixerState();
   }
 
   MidiPortBackend get _genericSink =>
@@ -301,7 +337,10 @@ class MidiService {
         _invalidateGenericInput();
       }
     }
-    if (_bindings.surface != McuSurfaceRoute.network) return;
+    if (_bindings.surface != McuSurfaceRoute.network ||
+        effectiveSurfaceProtocol != SurfaceProtocol.mackieControl) {
+      return;
+    }
     if (_networkSurface &&
         (!_networkRoute.connected ||
             _mcuProtocol?.sourceId != _networkRoute.sourceId)) {
@@ -324,6 +363,9 @@ class MidiService {
   final _mcuStatusChanges = StreamController<McuSessionStatus>.broadcast();
   McuSessionStatus _mcuStatus = McuSessionStatus.disconnected;
   final _mcuSurface = McuSurfaceController();
+  final _mcuMixer = McuMixerAdapter();
+  final _omcMixer = OmcHostMixerAdapter();
+  final _sharedMixerChanges = StreamController<MixerState>.broadcast();
   int _lastPanPageResetMs = -10000;
   final _heldMcuGestures = <McuActionPayload, _HeldMcuGesture>{};
   McuProtocolNode? _mcuProtocol;
@@ -338,9 +380,65 @@ class MidiService {
       .where((event) => identical(event.$1, _mcuProtocol))
       .map((event) => event.$2);
 
+  MixerState get sharedMixerState =>
+      effectiveSurfaceProtocol == SurfaceProtocol.openHostProtocol
+      ? _omcMixer.state
+      : _mcuMixer.state;
+
+  Stream<MixerState> get sharedMixerChanges => Stream.multi((listener) {
+    final subscription = _sharedMixerChanges.stream.listen(
+      listener.addSync,
+      onDone: listener.closeSync,
+    );
+    listener.onCancel = subscription.cancel;
+    listener.addSync(sharedMixerState);
+  });
+
+  void _emitSharedMixerState() {
+    if (_sharedMixerChanges.isClosed) return;
+    _sharedMixerChanges.add(sharedMixerState);
+  }
+
+  void applyOmcSnapshot(OmcHostCommittedSnapshot snapshot) {
+    _omcMixer.applySnapshot(snapshot, nowMs: _stopwatch.elapsedMilliseconds);
+    if (effectiveSurfaceProtocol == SurfaceProtocol.openHostProtocol) {
+      _emitSharedMixerState();
+    }
+  }
+
+  void applyOmcRouterFeedback(OmcHostRouterFeedback feedback) {
+    _omcMixer.applyRouterFeedback(
+      feedback,
+      nowMs: _stopwatch.elapsedMilliseconds,
+    );
+    if (effectiveSurfaceProtocol == SurfaceProtocol.openHostProtocol) {
+      _emitSharedMixerState();
+    }
+  }
+
+  void applyOmcSessionEvent(
+    OmcHostSessionEvent event, {
+    OmcHostSessionLifecycle? lifecycle,
+    int? routeGeneration,
+  }) {
+    _omcMixer.applySessionEvent(
+      event,
+      lifecycle: lifecycle,
+      routeGeneration: routeGeneration,
+      nowMs: _stopwatch.elapsedMilliseconds,
+    );
+    if (effectiveSurfaceProtocol == SurfaceProtocol.openHostProtocol) {
+      _emitSharedMixerState();
+    }
+  }
+
   void _emitMcuFeedback(McuFeedback feedback) {
     if (_mcuProtocol case final protocol?) {
       _mcuFeedback.add((protocol, feedback));
+      _mcuMixer.applyFeedback(feedback, nowMs: _stopwatch.elapsedMilliseconds);
+      if (effectiveSurfaceProtocol != SurfaceProtocol.openHostProtocol) {
+        _emitSharedMixerState();
+      }
     }
   }
 
@@ -363,6 +461,18 @@ class MidiService {
     if (_mcuStatus == status) return;
     _mcuStatus = status;
     _mcuStatusChanges.add(status);
+    final mapped = switch (status) {
+      McuSessionStatus.disconnected => MixerSessionStatus.waitingForRoute,
+      McuSessionStatus.awaitingFeedback => MixerSessionStatus.waitingForAdapter,
+      McuSessionStatus.hostResponding => MixerSessionStatus.ready,
+    };
+    _mcuMixer.updateSessionStatus(
+      mapped,
+      nowMs: _stopwatch.elapsedMilliseconds,
+    );
+    if (effectiveSurfaceProtocol != SurfaceProtocol.openHostProtocol) {
+      _emitSharedMixerState();
+    }
   }
 
   Stream<bool> get mcuRouteChanges => Stream.multi((listener) {
@@ -869,6 +979,10 @@ class MidiService {
     if (sink is NativeTransportSinkNode) sink.dispose();
     outgoingRouter.removeNode('surfaceSink');
     _mcuSurface.clear();
+    _mcuMixer.clear(nowMs: _stopwatch.elapsedMilliseconds);
+    if (effectiveSurfaceProtocol != SurfaceProtocol.openHostProtocol) {
+      _emitSharedMixerState();
+    }
     _lastPanPageResetMs = -10000;
     if (hadRoute) _mcuRouteChanges.add(false);
   }
@@ -903,6 +1017,11 @@ class MidiService {
     )) {
       _emitMcuFeedback(event);
     }
+    _mcuMixer.beginBankShift(
+      generation: _mcuSurface.bankGeneration,
+      nowMs: _stopwatch.elapsedMilliseconds,
+    );
+    _emitSharedMixerState();
     sendMcuSwitch(McuActionPayload.transport(action), pressed: true);
     return true;
   }
@@ -1149,6 +1268,7 @@ class MidiService {
     _networkRoute.dispose();
     _networkMidiEvents.close();
     _mcuFeedback.close();
+    _sharedMixerChanges.close();
     _mcuRouteChanges.close();
     _mcuStatusChanges.close();
     _initTimer?.cancel();

@@ -11,6 +11,7 @@ import '../core/protocol/mcu/mcu_codec.dart';
 import '../core/protocol/mcu/mcu_lcd_state.dart';
 import '../core/protocol/mcu/mcu_meter_state.dart';
 import '../core/protocol/mcu/mcu_timecode_state.dart';
+import '../core/protocol/mixer/mixer_state.dart';
 import 'midi_service.dart';
 
 export '../core/models/midi_route_bindings.dart';
@@ -19,16 +20,99 @@ final midiRouteStatusProvider = StreamProvider.autoDispose<MidiRouteStatus?>(
   (ref) => ref.watch(midiServiceProvider).watchMidiRoute(),
 );
 
+final effectiveSurfaceProtocolProvider = Provider.autoDispose<SurfaceProtocol?>(
+  (ref) {
+    final bindings = ref.watch(midiRouteBindingsProvider).value;
+    final protocols =
+        ref.watch(surfaceProtocolBindingsProvider).value ??
+        defaultSurfaceProtocolBindings;
+    if (bindings == null) return null;
+    return resolveSurfaceProtocol(bindings, protocols);
+  },
+);
+
 final effectiveSurfaceLabelProvider = Provider.autoDispose<String>((ref) {
   final surface = ref.watch(midiRouteBindingsProvider).value?.surface;
+  final protocol = ref.watch(effectiveSurfaceProtocolProvider);
   return switch (surface) {
-    McuSurfaceRoute.wired || McuSurfaceRoute.network => 'MCU',
+    McuSurfaceRoute.wired || McuSurfaceRoute.network =>
+      protocol == SurfaceProtocol.openHostProtocol ? 'OMC-HP' : 'MCU',
     McuSurfaceRoute.wiredAuto
         when ref.watch(mcuRouteActiveProvider).value == true =>
       'MCU',
     _ => 'Generic',
   };
 });
+
+final surfaceProtocolBindingsProvider =
+    AsyncNotifierProvider<
+      SurfaceProtocolBindingsNotifier,
+      SurfaceProtocolBindings
+    >(SurfaceProtocolBindingsNotifier.new);
+
+class SurfaceProtocolBindingsNotifier
+    extends AsyncNotifier<SurfaceProtocolBindings> {
+  static const storageKey = 'surface_protocol_bindings_v1';
+  Future<void> _writes = Future<void>.value();
+
+  @override
+  Future<SurfaceProtocolBindings> build() async {
+    final service = ref.read(midiServiceProvider);
+    var protocols = defaultSurfaceProtocolBindings;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.get(storageKey);
+      if (saved case [final String wired, final String network]) {
+        protocols = (
+          wired: SurfaceProtocol.values.firstWhere(
+            (p) => p.name == wired,
+            orElse: () => SurfaceProtocol.mackieControl,
+          ),
+          network: SurfaceProtocol.values.firstWhere(
+            (p) => p.name == network,
+            orElse: () => SurfaceProtocol.mackieControl,
+          ),
+        );
+      }
+    } on Exception {
+      // Preserve existing Mackie Control default if preferences cannot be read.
+    }
+    if (ref.mounted) await service.setSurfaceProtocolBindings(protocols);
+    return protocols;
+  }
+
+  Future<void> setWired(SurfaceProtocol protocol) =>
+      _change((current) => (wired: protocol, network: current.network));
+
+  Future<void> setNetwork(SurfaceProtocol protocol) =>
+      _change((current) => (wired: current.wired, network: protocol));
+
+  Future<void> _change(
+    SurfaceProtocolBindings Function(SurfaceProtocolBindings) update,
+  ) {
+    final write = _writes.then((_) async {
+      final previous = await future;
+      final next = update(previous);
+      if (previous == next || !ref.mounted) return;
+      final prefs = await SharedPreferences.getInstance();
+      if (!ref.mounted) return;
+      if (!await prefs.setStringList(storageKey, [
+        next.wired.name,
+        next.network.name,
+      ])) {
+        throw StateError('Failed to save Surface protocol bindings.');
+      }
+      if (!ref.mounted) return;
+      final applying = ref
+          .read(midiServiceProvider)
+          .setSurfaceProtocolBindings(next);
+      state = AsyncData(next);
+      await applying;
+    });
+    _writes = write.catchError((Object _) {});
+    return write;
+  }
+}
 
 final midiRouteBindingsProvider =
     AsyncNotifierProvider<MidiRouteBindingsNotifier, MidiRouteBindings>(
@@ -214,6 +298,28 @@ final mcuMeterProvider = StreamProvider.autoDispose.family<McuMeterState?, int>(
     );
   },
 );
+
+final sharedMixerStateProvider = StreamProvider.autoDispose<MixerState>((ref) {
+  return ref.watch(midiServiceProvider).sharedMixerChanges;
+});
+
+final sharedMixerStripProvider = Provider.autoDispose
+    .family<AsyncValue<MixerStripState?>, int>((ref, strip) {
+      return ref
+          .watch(sharedMixerStateProvider)
+          .whenData(
+            (mixer) => strip >= 0 && strip < MixerState.totalSlots
+                ? mixer.stripAt(strip)
+                : null,
+          );
+    });
+
+final sharedMixerTransportProvider =
+    Provider.autoDispose<AsyncValue<MixerTransportState>>((ref) {
+      return ref
+          .watch(sharedMixerStateProvider)
+          .whenData((mixer) => mixer.transport);
+    });
 
 final mcuTimecodeProvider = StreamProvider.autoDispose<McuTimecodeState?>((
   ref,

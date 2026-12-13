@@ -10,7 +10,11 @@ import 'open_midi_screen.dart'; // For FaderBehavior type
 import 'design_system.dart';
 import 'midi_service.dart';
 import 'midi_settings_state.dart'
-    show mcuFaderProvider, mcuLcdStripProvider, mcuRouteActiveProvider;
+    show
+        effectiveSurfaceProtocolProvider,
+        mcuRouteActiveProvider,
+        sharedMixerStripProvider;
+import '../core/protocol/mixer/mixer_state.dart';
 import 'midi_action_dispatcher.dart';
 import 'performance_ticker_mixin.dart';
 import 'widgets/control_config_modal.dart';
@@ -198,10 +202,17 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
     _ => null,
   };
 
-  int? _readFeedback() => switch (_mcuFaderStrip) {
-    final strip? => ref.read(midiServiceProvider).mcuFaderValue(strip),
-    null => ref.read(controlStateProvider).ccValues[_feedbackAddress],
-  };
+  int? _readFeedback() {
+    if (_mcuFaderStrip case final strip?) {
+      final sharedVolume = ref
+          .read(midiServiceProvider)
+          .sharedMixerState
+          .stripAt(strip)
+          .volume;
+      return sharedVolume.isAvailable ? sharedVolume.value14 : null;
+    }
+    return ref.read(controlStateProvider).ccValues[_feedbackAddress];
+  }
 
   double _normalizeFeedback(int value) => switch (_payload) {
     McuActionPayload(target: McuTarget.fader) => value / 16383,
@@ -235,10 +246,15 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
     clearManagedSubscriptions();
     if (_mcuFaderStrip case final strip?) {
       addManagedSubscription(
-        ref.listenManual(mcuFaderProvider(strip), (_, next) {
+        ref.listenManual(sharedMixerStripProvider(strip), (_, next) {
           if (next is AsyncData && widget.isActive) {
-            if (next.value case final value? when _hasMcuPosition) {
-              _handleCcUpdate(value);
+            final volume = next.value?.volume;
+            if (volume != null &&
+                volume.isAvailable &&
+                (_hasMcuPosition ||
+                    ref.read(effectiveSurfaceProtocolProvider) ==
+                        SurfaceProtocol.openHostProtocol)) {
+              _handleCcUpdate(volume.value14);
             } else {
               _restoreFeedback();
             }
@@ -676,9 +692,9 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
                                             _mcuFaderStrip! < 8)
                                         ? Consumer(
                                             builder: (context, ref, _) {
-                                              final lcd = ref
+                                              final sharedStrip = ref
                                                   .watch(
-                                                    mcuLcdStripProvider(
+                                                    sharedMixerStripProvider(
                                                       _mcuFaderStrip!,
                                                     ),
                                                   )
@@ -698,9 +714,11 @@ class _HybridTouchFaderState extends ConsumerState<HybridTouchFader>
                                                         _style.fontFamily,
                                                   );
                                               final label =
-                                                  (lcd != null &&
-                                                      lcd.hasContent)
-                                                  ? lcd.stripLabel
+                                                  (sharedStrip != null &&
+                                                      sharedStrip
+                                                          .title
+                                                          .isNotEmpty)
+                                                  ? sharedStrip.title
                                                   : _ccLabel;
                                               return FittedBox(
                                                 fit: BoxFit.scaleDown,
