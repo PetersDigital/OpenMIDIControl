@@ -1,0 +1,60 @@
+{
+  "strips": [
+    {
+      "id": "tr-aud-01",
+      "title": "Lead Vox",
+      "type": "Audio",
+      "mixerIndex": 1,
+      "color": [0.95, 0.35, 0.25, 1.0, true],
+      "volume": 0.785,
+      "volumeDisplay": "0.00",
+      "pan": 0.5,
+      "panDisplay": "C",
+      "mute": false,
+      "solo": false,
+      "record": true,
+      "monitor": true,
+      "listen": false,
+      "selected": true,
+      "read": true,
+      "write": false,
+      "editor": false,
+      "instrument": false,
+      "meter": 0.5,
+      "clip": false
+    },
+    {
+      "id": "tr-midi-01",
+      "title": "Piano",
+      "type": "MIDI",
+      "mixerIndex": 2,
+      "color": [0.25, 0.65, 0.95, 1.0, true],
+      "volume": 0.5,
+      "volumeDisplay": "-6.02",
+      "pan": 0.0,
+      "panDisplay": "Off",
+      "mute": false,
+      "solo": false,
+      "record": false,
+      "monitor": false,
+      "listen": false,
+      "selected": false,
+      "read": false,
+      "write": false,
+      "editor": false,
+      "instrument": false,
+      "meter": 0.0,
+      "clip": false
+    }
+  ],
+  "master": {
+    "id": "tr-out-01",
+    "title": "Stereo Out",
+    "type": "Output",
+    "mixerIndex": 0,
+    "volume": 0.785,
+    "volumeDisplay": "0.00",
+    "pan": 0.5,
+    "panDisplay": "C"
+  }
+}
