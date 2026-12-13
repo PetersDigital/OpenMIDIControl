@@ -4,6 +4,7 @@
 import 'package:app/core/models/action_payload.dart';
 import 'package:app/core/models/layout_models.dart';
 import 'package:app/core/protocol/mcu/mcu_lcd_state.dart';
+import 'package:app/core/protocol/mixer/mixer_state.dart';
 import 'package:app/core/protocol/omc_host/omc_host_message.dart';
 import 'package:app/core/protocol/omc_host/omc_host_protocol_node.dart';
 import 'package:app/core/protocol/omc_host/omc_host_snapshot.dart';
@@ -221,15 +222,123 @@ void main() {
       await container
           .read(surfaceProtocolBindingsProvider.notifier)
           .setNetwork(SurfaceProtocol.openHostProtocol);
-      await tester.pump();
+      await tester.pumpAndSettle();
 
       expect(find.text('Open Host Protocol'), findsOneWidget);
+      expect(find.text('OMC-HP enabled · Waiting for route'), findsOneWidget);
       expect(
         find.text(
           'OMC-HP negotiates exclusively on the configured Surface route.',
         ),
         findsOneWidget,
       );
+    },
+  );
+
+  test(
+    'MidiService OMC-HP wired route handles reconnect and defers bank shifts',
+    () async {
+      final sentBatches = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            if (call.method == 'getMcuRouteGeneration') return 9;
+            if (call.method == 'connectToDevice') return true;
+            if (call.method == 'sendMcuBatch') sentBatches.add(call.method);
+            return null;
+          });
+
+      final service = MidiService(useBackgroundWorker: false);
+      addTearDown(service.dispose);
+      final container = ProviderContainer(
+        overrides: [midiServiceProvider.overrideWithValue(service)],
+      );
+      addTearDown(container.dispose);
+
+      await container
+          .read(midiRouteBindingsProvider.notifier)
+          .setSurface(McuSurfaceRoute.wired);
+      await container
+          .read(surfaceProtocolBindingsProvider.notifier)
+          .setWired(SurfaceProtocol.openHostProtocol);
+
+      expect(service.omcCoordinator.status, MixerSessionStatus.negotiating);
+      expect(sentBatches, isNotEmpty);
+      expect(service.hasMcuRoute, isFalse);
+
+      service.omcCoordinator.handleInboundEnvelope(
+        const OmcHostEnvelope(
+          sessionId: 0,
+          sequence: 1,
+          payload: OmcWelcomePayload(
+            hostMajor: 1,
+            hostMinor: 0,
+            assignedSessionId: 55,
+            capabilities: 0x1FFF,
+            adapterName: 'Cubase 16',
+            hostVersion: '16.0.5',
+          ),
+        ),
+        nowMs: 10,
+      );
+      service.omcCoordinator.handleInboundEnvelope(
+        const OmcHostEnvelope(
+          sessionId: 55,
+          sequence: 2,
+          payload: OmcSnapshotBeginPayload(
+            revision: 1,
+            stripCount: 1,
+            scopeFlags: OmcHostSnapshotScope.all,
+          ),
+        ),
+        nowMs: 20,
+      );
+      service.omcCoordinator.handleInboundEnvelope(
+        const OmcHostEnvelope(
+          sessionId: 55,
+          sequence: 3,
+          payload: OmcStripStatePayload(
+            revision: 1,
+            slot: 0,
+            present: true,
+            trackId: 'tr-1',
+            title: 'Drums',
+            volume14: 12000,
+          ),
+        ),
+        nowMs: 30,
+      );
+      service.omcCoordinator.handleInboundEnvelope(
+        const OmcHostEnvelope(
+          sessionId: 55,
+          sequence: 4,
+          payload: OmcSnapshotEndPayload(revision: 1, itemCount: 1),
+        ),
+        nowMs: 40,
+      );
+
+      expect(service.omcCoordinator.status, MixerSessionStatus.ready);
+      expect(service.sharedMixerState.stripAt(0).title, 'Drums');
+      expect(service.hasMcuRoute, isTrue);
+
+      final owner = Object();
+      expect(
+        service.beginMcuGesture(const McuActionPayload.fader(0), owner),
+        isTrue,
+      );
+      expect(
+        service.beginMcuBankNavigation(TransportAction.bankRight),
+        isFalse,
+      );
+      expect(service.omcCoordinator.deferredBankActionCount, 1);
+
+      service.endMcuGesture(const McuActionPayload.fader(0), owner);
+      expect(service.omcCoordinator.deferredBankActionCount, 0);
+
+      await service.disconnectDevice();
+      expect(service.omcCoordinator.status, MixerSessionStatus.waitingForRoute);
+
+      await service.connectToDevice('usb-1');
+      expect(service.omcCoordinator.status, MixerSessionStatus.negotiating);
     },
   );
 }
