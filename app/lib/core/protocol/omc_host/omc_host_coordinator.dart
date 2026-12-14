@@ -16,14 +16,20 @@ import 'omc_host_snapshot.dart';
 
 /// Phase 3 timing constants anchored to §3.4 recovery targets.
 abstract final class OmcHostTiming {
-  static const List<int> handshakeRetryDelaysMs = <int>[250, 500, 1000, 2000];
-  static const int waitingForAdapterRetryMs = 5000;
+  /// A steady pace, so the surface connects within a second of the host's
+  /// script becoming available.
+  static const List<int> handshakeRetryDelaysMs = <int>[1000, 1000, 1000, 1000];
+  static const int waitingForAdapterRetryMs = 1000;
   static const int idleHeartbeatIntervalMs = 2000;
   static const int heartbeatMaxMisses = 3;
   static const int incompleteSnapshotTimeoutMs = 3000;
   static const int recoveringProbeTimeoutMs = 250;
   static const int foregroundProbeTimeoutMs = 1000;
   static const int gestureLeaseTimeoutMs = 30000;
+
+  /// Repeats a snapshot request the host has not started answering.
+  static const int snapshotRequestRetryMs = 1500;
+  static const int maxSnapshotRequests = 3;
 }
 
 /// Snapshot synchronization trigger codes (§3.2).
@@ -34,6 +40,7 @@ abstract final class OmcHostSyncReason {
   static const int bankChange = 3;
   static const int revisionGap = 4;
   static const int foregroundRecovery = 5;
+  static const int domainLoad = 6;
 }
 
 /// Coordinates OMC-HP host session lifecycle, synchronization triggers,
@@ -52,7 +59,6 @@ final class OmcHostCoordinator {
         OmcHostTiming.incompleteSnapshotTimeoutMs,
     this.recoveringProbeTimeoutMs = OmcHostTiming.recoveringProbeTimeoutMs,
     this.extendSnapshotTimeoutOnProgress = false,
-    this.debugLogger,
   }) : session = session ?? OmcHostSession(),
        stager = stager ?? OmcHostSnapshotStager(),
        adapter = adapter ?? OmcHostMixerAdapter() {
@@ -71,7 +77,6 @@ final class OmcHostCoordinator {
   final int incompleteSnapshotTimeoutMs;
   final int recoveringProbeTimeoutMs;
   final bool extendSnapshotTimeoutOnProgress;
-  final void Function(String message)? debugLogger;
 
   MixerSessionStatus _status = MixerSessionStatus.disabled;
   bool _routeEnabled = false;
@@ -82,8 +87,16 @@ final class OmcHostCoordinator {
 
   int _handshakeStep = 0;
   int _lastHandshakeSentMs = 0;
-  int _waitingForAdapterSinceMs = 0;
   int _snapshotStartedAtMs = 0;
+  int _snapshotRequestedAtMs = 0;
+  int _snapshotRequestCount = 0;
+  int _syncReason = OmcHostSyncReason.initial;
+
+  /// Requested scopes that no committed snapshot has covered yet.
+  int _pendingScope = 0;
+
+  /// Scopes committed in this session. Zero until the first snapshot.
+  int _loadedScope = 0;
   int _lastHeartbeatSentMs = 0;
   int _lastHostRxMs = 0;
   int _missedHeartbeats = 0;
@@ -101,6 +114,25 @@ final class OmcHostCoordinator {
   MixerSessionStatus get status => _status;
   MixerState get mixerState => adapter.state;
   bool get isReady => _status == MixerSessionStatus.ready;
+
+  /// Whether the surface shows committed host state and can be operated.
+  ///
+  /// Stays `true` while a later resynchronization runs in the background.
+  bool get isSurfaceLive =>
+      isReady ||
+      (_status == MixerSessionStatus.synchronizing &&
+          (_loadedScope & OmcHostSnapshotScope.mixer) != 0);
+
+  /// Strip identities are stale between a bank shift and its snapshot.
+  bool get _canEditTargets =>
+      isSurfaceLive &&
+      !(_status == MixerSessionStatus.synchronizing &&
+          _syncReason == OmcHostSyncReason.bankChange);
+
+  int get _resyncScope => _mixerScope | _loadedScope;
+
+  static const int _mixerScope =
+      OmcHostSnapshotScope.mixer | OmcHostSnapshotScope.transport;
   bool get isPaused => _paused;
   bool get hasRoute => _sourceId != null && _routeGeneration != null;
   String? get sourceId => _sourceId;
@@ -229,14 +261,28 @@ final class OmcHostCoordinator {
   }
 
   /// Requests an atomic snapshot resynchronization (e.g. bank or project shift).
+  ///
+  /// A request made while another is outstanding covers both, because the host
+  /// replaces the snapshot it is sending.
   void requestSnapshot({
     int reason = OmcHostSyncReason.bankChange,
     int scopeFlags = OmcHostSnapshotScope.all,
     required int nowMs,
   }) {
     if (!hasRoute || session.sessionId == 0) return;
-    stager.invalidate();
+    final isBankChangePending =
+        _pendingScope != 0 && _syncReason == OmcHostSyncReason.bankChange;
+    if (!isBankChangePending) _syncReason = reason;
+    _pendingScope |= scopeFlags;
     _snapshotStartedAtMs = nowMs;
+    _snapshotRequestCount = 0;
+    _sendSnapshotRequest(nowMs);
+  }
+
+  void _sendSnapshotRequest(int nowMs) {
+    stager.invalidate();
+    _snapshotRequestCount++;
+    _snapshotRequestedAtMs = nowMs;
     _foregroundProbePending = false;
     _setStatus(
       MixerSessionStatus.synchronizing,
@@ -245,7 +291,7 @@ final class OmcHostCoordinator {
       nowMs: nowMs,
     );
     session.enqueue(
-      OmcSnapshotRequestPayload(scopeFlags: scopeFlags, reason: reason),
+      OmcSnapshotRequestPayload(scopeFlags: _pendingScope, reason: _syncReason),
     );
     _enqueueUmpWords(session.drainOutboundUmp(nowMs, group: _group), nowMs);
   }
@@ -277,6 +323,7 @@ final class OmcHostCoordinator {
       case MixerSessionStatus.synchronizing:
         requestSnapshot(
           reason: OmcHostSyncReason.foregroundRecovery,
+          scopeFlags: _resyncScope,
           nowMs: nowMs,
         );
       case MixerSessionStatus.disabled:
@@ -314,7 +361,6 @@ final class OmcHostCoordinator {
         } else {
           final finalGrace = handshakeRetryDelaysMs.last;
           if (nowMs - _lastHandshakeSentMs >= finalGrace) {
-            _waitingForAdapterSinceMs = nowMs;
             session.reset();
             _setStatus(
               MixerSessionStatus.waitingForAdapter,
@@ -326,15 +372,22 @@ final class OmcHostCoordinator {
         }
 
       case MixerSessionStatus.waitingForAdapter:
-        if (nowMs - _waitingForAdapterSinceMs >=
+        // Keeps calling without changing the status the user sees.
+        if (nowMs - _lastHandshakeSentMs >=
             OmcHostTiming.waitingForAdapterRetryMs) {
-          _startNegotiation(nowMs);
+          _sendHandshake(nowMs);
         }
 
       case MixerSessionStatus.synchronizing:
         if (nowMs - _snapshotStartedAtMs >= incompleteSnapshotTimeoutMs) {
           _enterRecovering(detail: 'Incomplete snapshot timeout', nowMs: nowMs);
           return;
+        }
+        if (!stager.isStaging &&
+            _snapshotRequestCount < OmcHostTiming.maxSnapshotRequests &&
+            nowMs - _snapshotRequestedAtMs >=
+                OmcHostTiming.snapshotRequestRetryMs) {
+          _sendSnapshotRequest(nowMs);
         }
         _pollSessionRetries(nowMs);
 
@@ -439,6 +492,8 @@ final class OmcHostCoordinator {
     switch (feedback) {
       case OmcHostMeterFeedback():
       case OmcHostClipFeedback():
+      case OmcHostStripButtonFeedback():
+      case OmcHostTransportLedFeedback():
         adapter.applyRouterFeedback(feedback, nowMs: nowMs);
         _stateChanged = true;
       case OmcHostFaderFeedback(:final strip):
@@ -453,8 +508,24 @@ final class OmcHostCoordinator {
         }
         adapter.applyRouterFeedback(feedback, nowMs: nowMs);
         _stateChanged = true;
+      case OmcHostParameterFeedback(
+        :final domain,
+        :final slot,
+        :final paramIndex,
+      ):
+        if (dispatcher.hasLease(domain, slot, paramIndex)) return;
+        adapter.applyRouterFeedback(feedback, nowMs: nowMs);
+        _stateChanged = true;
     }
   }
+
+  /// Records frames leaving the device so retries count from the real send.
+  void markLaneSent(int channel, {required int nowMs}) => session.markLaneSent(
+    channel == OmcHostCcConstants.controlChannel
+        ? OmcHostLane.control
+        : OmcHostLane.metadata,
+    nowMs,
+  );
 
   /// Acquires a bounded gesture lease tied to current route, session, and track.
   SurfaceGestureLease? beginGesture({
@@ -464,7 +535,7 @@ final class OmcHostCoordinator {
     required Object owner,
     required int nowMs,
   }) {
-    if (!isReady || !hasRoute || session.sessionId == 0) return null;
+    if (!_canEditTargets || !hasRoute || session.sessionId == 0) return null;
     final trackId = _targetIdForContext(domain, slot);
     final result = dispatcher.beginGesture(
       protocol: SurfaceProtocol.openHostProtocol,
@@ -489,7 +560,7 @@ final class OmcHostCoordinator {
     required SurfaceAction action,
     required int nowMs,
   }) {
-    if (!isReady || !hasRoute || session.sessionId == 0) return false;
+    if (!isSurfaceLive || !hasRoute || session.sessionId == 0) return false;
     final activeLease = dispatcher.leaseFor(
       lease.domain,
       lease.slot,
@@ -541,7 +612,26 @@ final class OmcHostCoordinator {
       return false;
     }
     _outbound.addAll(result.midiEvents);
+    final value14 = switch (action) {
+      SurfaceVolumeAction(:final value14) => value14,
+      SurfacePanAction(:final value14) => value14,
+      SurfaceParameterAction(:final value14) => value14,
+      _ => null,
+    };
+    if (value14 != null) _applyLocalWrite(lease, value14, nowMs);
     return true;
+  }
+
+  /// Shows an accepted touch position at once; the host does not echo it.
+  void _applyLocalWrite(SurfaceGestureLease lease, int value14, int nowMs) {
+    adapter.applyLocalWrite(
+      lease.domain,
+      lease.slot,
+      lease.paramIndex,
+      value14,
+      nowMs: nowMs,
+    );
+    _stateChanged = true;
   }
 
   /// Releases an owned gesture and flushes any deferred bank navigation.
@@ -570,6 +660,7 @@ final class OmcHostCoordinator {
       return false;
     }
     _outbound.addAll(result.midiEvents);
+    if (!cancelled) _applyLocalWrite(lease, finalValue14, nowMs);
     _flushDeferredBankActions(nowMs);
     return true;
   }
@@ -582,7 +673,7 @@ final class OmcHostCoordinator {
     int arg = 0,
     required int nowMs,
   }) {
-    if (!isReady || !hasRoute || session.sessionId == 0) return false;
+    if (!isSurfaceLive || !hasRoute || session.sessionId == 0) return false;
     session.enqueue(
       OmcActionPayload(
         actionCode: actionCode,
@@ -598,7 +689,14 @@ final class OmcHostCoordinator {
 
   /// Dispatches a discrete surface action immediately when context allows.
   bool dispatchAction(SurfaceAction action, {required int nowMs}) {
-    if (!isReady || !hasRoute) return false;
+    if (!hasRoute) return false;
+    // A release always goes out so the host is never left with a held button.
+    final isAllowed = switch (action) {
+      SurfaceStripButtonAction(:final pressed) => !pressed || _canEditTargets,
+      SurfaceTransportButtonAction(:final pressed) => !pressed || isSurfaceLive,
+      _ => _canEditTargets,
+    };
+    if (!isAllowed) return false;
     if (action is SurfaceTransportButtonAction &&
         action.pressed &&
         _isBankAction(action.action)) {
@@ -617,7 +715,7 @@ final class OmcHostCoordinator {
 
   /// Executes bank navigation now, or defers it until active touches release.
   bool requestBankNavigation(TransportAction action, {required int nowMs}) {
-    if (!_isBankAction(action) || !isReady || !hasRoute) return false;
+    if (!_isBankAction(action) || !isSurfaceLive || !hasRoute) return false;
     if (dispatcher.hasAnyLease) {
       _deferredBankActions.addLast(action);
       return false;
@@ -643,13 +741,15 @@ final class OmcHostCoordinator {
     _outbound.addAll(up.midiEvents);
     requestSnapshot(
       reason: OmcHostSyncReason.bankChange,
-      scopeFlags: OmcHostSnapshotScope.mixer | OmcHostSnapshotScope.transport,
+      scopeFlags: _mixerScope,
       nowMs: nowMs,
     );
   }
 
   void _flushDeferredBankActions(int nowMs) {
-    if (dispatcher.hasAnyLease || _deferredBankActions.isEmpty || !isReady) {
+    if (dispatcher.hasAnyLease ||
+        _deferredBankActions.isEmpty ||
+        !isSurfaceLive) {
       return;
     }
     final next = _deferredBankActions.removeLast();
@@ -674,15 +774,12 @@ final class OmcHostCoordinator {
           routeGeneration: _routeGeneration,
           nowMs: nowMs,
         );
-        _status = MixerSessionStatus.synchronizing;
-        _snapshotStartedAtMs = nowMs;
-        _stateChanged = true;
-        session.enqueue(
-          const OmcSnapshotRequestPayload(
-            scopeFlags:
-                OmcHostSnapshotScope.mixer | OmcHostSnapshotScope.transport,
-            reason: OmcHostSyncReason.initial,
-          ),
+        _pendingScope = 0;
+        _loadedScope = 0;
+        requestSnapshot(
+          reason: OmcHostSyncReason.initial,
+          scopeFlags: _mixerScope,
+          nowMs: nowMs,
         );
 
       case OmcHostSessionIncompatible():
@@ -737,6 +834,7 @@ final class OmcHostCoordinator {
         _foregroundProbePending = false;
         requestSnapshot(
           reason: OmcHostSyncReason.foregroundRecovery,
+          scopeFlags: _resyncScope,
           nowMs: nowMs,
         );
         return;
@@ -761,7 +859,6 @@ final class OmcHostCoordinator {
           nowMs: nowMs,
         );
       } else {
-        _waitingForAdapterSinceMs = nowMs;
         session.reset();
         _setStatus(
           MixerSessionStatus.waitingForAdapter,
@@ -779,9 +876,20 @@ final class OmcHostCoordinator {
           _status == MixerSessionStatus.synchronizing) {
         _snapshotStartedAtMs = nowMs;
       }
+      if (payload is OmcSnapshotBeginPayload) {
+        adapter.noteSnapshotBegan(nowMs);
+      }
       final committed = stager.consume(envelope);
       if (payload is OmcSnapshotEndPayload && committed == null) {
-        _enterRecovering(detail: 'Snapshot validation failed', nowMs: nowMs);
+        if (_snapshotRequestCount >= OmcHostTiming.maxSnapshotRequests) {
+          _enterRecovering(detail: 'Snapshot validation failed', nowMs: nowMs);
+          return;
+        }
+        if (_pendingScope == 0) {
+          _pendingScope = _resyncScope;
+          _syncReason = OmcHostSyncReason.revisionGap;
+        }
+        _sendSnapshotRequest(nowMs);
         return;
       }
       if (committed != null) {
@@ -797,7 +905,7 @@ final class OmcHostCoordinator {
       }
       if (_status == MixerSessionStatus.ready &&
           payload.revision > _lastCommittedRevision + 1) {
-        requestSnapshot(reason: OmcHostSyncReason.revisionGap, nowMs: nowMs);
+        _requestGapResync(nowMs);
         return;
       }
       if (payload.revision >= _lastCommittedRevision) {
@@ -821,12 +929,9 @@ final class OmcHostCoordinator {
               payload.slot & 0x0F,
               payload.fieldOrParam,
             );
-        if (isHeldStripField || isHeldParam) {
-          _lastCommittedRevision = payload.revision;
-          return;
-        }
-        adapter.applySessionEvent(
-          OmcHostInboundAccepted(envelope, duplicate: false),
+        adapter.applyDelta(
+          payload,
+          textOnly: isHeldStripField || isHeldParam,
           nowMs: nowMs,
         );
         _lastCommittedRevision = payload.revision;
@@ -850,23 +955,26 @@ final class OmcHostCoordinator {
       };
       if (_status == MixerSessionStatus.ready &&
           revision > _lastCommittedRevision + 1) {
-        requestSnapshot(reason: OmcHostSyncReason.revisionGap, nowMs: nowMs);
-        return;
-      }
-      if (payload is OmcParameterStatePayload &&
-          dispatcher.hasLease(
-            payload.domain,
-            payload.slot,
-            payload.paramIndex,
-          )) {
-        _lastCommittedRevision = revision;
+        _requestGapResync(nowMs);
         return;
       }
       if (revision >= _lastCommittedRevision) {
-        adapter.applySessionEvent(
-          OmcHostInboundAccepted(envelope, duplicate: false),
-          nowMs: nowMs,
-        );
+        if (payload is OmcParameterStatePayload) {
+          adapter.applyParameterState(
+            payload,
+            textOnly: dispatcher.hasLease(
+              payload.domain,
+              payload.slot,
+              payload.paramIndex,
+            ),
+            nowMs: nowMs,
+          );
+        } else {
+          adapter.applySessionEvent(
+            OmcHostInboundAccepted(envelope, duplicate: false),
+            nowMs: nowMs,
+          );
+        }
         _lastCommittedRevision = revision;
         _stateChanged = true;
       }
@@ -882,6 +990,12 @@ final class OmcHostCoordinator {
     }
   }
 
+  void _requestGapResync(int nowMs) => requestSnapshot(
+    reason: OmcHostSyncReason.revisionGap,
+    scopeFlags: _resyncScope,
+    nowMs: nowMs,
+  );
+
   void _applyCommittedSnapshot(
     OmcHostCommittedSnapshot committed, {
     required int nowMs,
@@ -892,7 +1006,16 @@ final class OmcHostCoordinator {
     }
     adapter.applySnapshot(committed, nowMs: nowMs);
     _lastCommittedRevision = adapter.state.revision;
-    _status = MixerSessionStatus.ready;
+    _loadedScope |= committed.scopeFlags & OmcHostSnapshotScope.all;
+    _pendingScope &= ~committed.scopeFlags;
+    _setStatus(
+      _pendingScope == 0
+          ? MixerSessionStatus.ready
+          : MixerSessionStatus.synchronizing,
+      sessionId: session.sessionId,
+      routeGeneration: _routeGeneration,
+      nowMs: nowMs,
+    );
     _missedHeartbeats = 0;
     _awaitingPong = false;
     _lastHeartbeatSentMs = nowMs;
@@ -970,13 +1093,12 @@ final class OmcHostCoordinator {
   }
 
   void _enterRecovering({required String detail, required int nowMs}) {
-    debugLogger?.call(
-      'recovering: $detail (prev=$_status sid=${session.sessionId})',
-    );
     stager.invalidate();
     _deferredBankActions.clear();
     _foregroundProbePending = false;
     _awaitingPong = false;
+    _pendingScope = 0;
+    _loadedScope = 0;
     _recoveringEnteredAtMs = nowMs;
     if (hasRoute && dispatcher.hasAnyLease && session.sessionId != 0) {
       _outbound.addAll(
@@ -1025,11 +1147,6 @@ final class OmcHostCoordinator {
     bool clearStrips = false,
     required int nowMs,
   }) {
-    if (_status != next || detail.isNotEmpty) {
-      debugLogger?.call(
-        'status: $_status -> $next (sid=${sessionId ?? session.sessionId} detail=$detail)',
-      );
-    }
     _status = next;
     adapter.setSessionStatus(
       next,
@@ -1046,8 +1163,9 @@ final class OmcHostCoordinator {
   void _resetHealthState() {
     _handshakeStep = 0;
     _lastHandshakeSentMs = 0;
-    _waitingForAdapterSinceMs = 0;
     _snapshotStartedAtMs = 0;
+    _pendingScope = 0;
+    _loadedScope = 0;
     _lastHeartbeatSentMs = 0;
     _lastHostRxMs = 0;
     _missedHeartbeats = 0;
@@ -1071,8 +1189,10 @@ final class OmcHostCoordinator {
     if (domain == OmcHostDomain.mixer) {
       return _trackIdForSlot(slot);
     }
-    return adapter.state.selectedStrip?.trackId ??
-        adapter.state.bank.selectedTrackId;
+    // The host's own selection wins: the selected track may be outside the bank.
+    final selectedId = adapter.state.bank.selectedTrackId;
+    if (selectedId.isNotEmpty) return selectedId;
+    return adapter.state.selectedStrip?.trackId ?? '';
   }
 
   static bool _isSnapshotRecord(OmcHostPayload payload) =>

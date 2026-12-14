@@ -534,7 +534,7 @@ void main() {
         );
         expect(coordinator.mixerState.quickControls()[2].value14, 8192);
 
-        // Ending gesture allows subsequent delta to update state.
+        // Once the released value has settled, a later delta updates it again.
         expect(
           coordinator.endGesture(lease: lease!, finalValue14: 11000, nowMs: 12),
           isTrue,
@@ -554,7 +554,7 @@ void main() {
               units: '%',
             ),
           ),
-          nowMs: 13,
+          nowMs: 413,
         );
         expect(coordinator.mixerState.quickControls()[2].value14, 11500);
         expect(coordinator.mixerState.quickControls()[2].display, '70%');
@@ -576,7 +576,7 @@ void main() {
               units: '%',
             ),
           ),
-          nowMs: 14,
+          nowMs: 414,
         );
         expect(coordinator.mixerState.quickControls()[2].label, 'Saturation');
         expect(coordinator.mixerState.quickControls()[2].value14, 12000);
@@ -630,7 +630,7 @@ void main() {
     );
 
     test(
-      'applyDelta updates strip flag fields 2..11 and bank.selectedSlot',
+      'applyDelta updates strip flag fields 2..11 but not the selected track',
       () {
         final adapter = OmcHostMixerAdapter();
         final stager = OmcHostSnapshotStager();
@@ -700,85 +700,71 @@ void main() {
         expect(updated.automationWrite.boolValue, isTrue);
         expect(updated.editorOpen.boolValue, isTrue);
         expect(updated.instrumentOpen.boolValue, isTrue);
-        expect(adapter.state.bank.selectedSlot, 2);
-        expect(adapter.state.bank.selectedTrackId, 'trk-2');
+        // Only BANK_STATE names the selected track.
+        expect(adapter.state.bank.selectedSlot, -1);
+        expect(adapter.state.bank.selectedTrackId, isEmpty);
       },
     );
 
-    test(
-      'OmcHostFaderFeedback and OmcHostPanFeedback clear stale display on move',
-      () {
-        final adapter = OmcHostMixerAdapter();
-        final stager = OmcHostSnapshotStager();
-        stager.consume(
-          OmcHostEnvelope(
-            sessionId: 1,
-            sequence: 1,
-            payload: const OmcSnapshotBeginPayload(
-              revision: 1,
-              stripCount: 8,
-              scopeFlags: OmcHostSnapshotScope.all,
-            ),
+    test('fader and pan feedback keep the host text until its next update', () {
+      final adapter = OmcHostMixerAdapter();
+      final stager = OmcHostSnapshotStager();
+      stager.consume(
+        OmcHostEnvelope(
+          sessionId: 1,
+          sequence: 1,
+          payload: const OmcSnapshotBeginPayload(
+            revision: 1,
+            stripCount: 8,
+            scopeFlags: OmcHostSnapshotScope.all,
           ),
-        );
-        stager.consume(
-          OmcHostEnvelope(
-            sessionId: 1,
-            sequence: 2,
-            payload: const OmcStripStatePayload(
-              revision: 1,
-              slot: 0,
-              present: true,
-              channelType: OmcHostChannelType.audio,
-              mixerIndex: 0,
-              availabilityMask: 0x0FFF,
-              flags: 0,
-              colorRgba: 0xFF112233,
-              trackId: 'trk-0',
-              title: 'Vox',
-              volume14: 10000,
-              volumeDisplay: '-4.2',
-              pan14: 8192,
-              panDisplay: 'C',
-            ),
+        ),
+      );
+      stager.consume(
+        OmcHostEnvelope(
+          sessionId: 1,
+          sequence: 2,
+          payload: const OmcStripStatePayload(
+            revision: 1,
+            slot: 0,
+            present: true,
+            channelType: OmcHostChannelType.audio,
+            mixerIndex: 0,
+            availabilityMask: 0x0FFF,
+            flags: 0,
+            colorRgba: 0xFF112233,
+            trackId: 'trk-0',
+            title: 'Vox',
+            volume14: 10000,
+            volumeDisplay: '-4.2',
+            pan14: 8192,
+            panDisplay: 'C',
           ),
-        );
-        final committed = stager.consume(
-          OmcHostEnvelope(
-            sessionId: 1,
-            sequence: 3,
-            payload: const OmcSnapshotEndPayload(revision: 1, itemCount: 1),
-          ),
-        )!;
-        adapter.applySnapshot(committed, nowMs: 10);
+        ),
+      );
+      final committed = stager.consume(
+        OmcHostEnvelope(
+          sessionId: 1,
+          sequence: 3,
+          payload: const OmcSnapshotEndPayload(revision: 1, itemCount: 1),
+        ),
+      )!;
+      adapter.applySnapshot(committed, nowMs: 10);
 
-        // Same value preserves existing display.
-        adapter.applyRouterFeedback(
-          const OmcHostFaderFeedback(strip: 0, value14: 10000),
-          nowMs: 20,
-        );
-        expect(adapter.state.stripAt(0).volume.display, '-4.2');
+      adapter.applyRouterFeedback(
+        const OmcHostFaderFeedback(strip: 0, value14: 12000),
+        nowMs: 30,
+      );
+      expect(adapter.state.stripAt(0).volume.value14, 12000);
+      expect(adapter.state.stripAt(0).volume.display, '-4.2');
 
-        // Changed value clears stale pre-sweep display.
-        adapter.applyRouterFeedback(
-          const OmcHostFaderFeedback(strip: 0, value14: 12000),
-          nowMs: 30,
-        );
-        expect(adapter.state.stripAt(0).volume.display, isEmpty);
-
-        adapter.applyRouterFeedback(
-          const OmcHostPanFeedback(strip: 0, value14: 8192),
-          nowMs: 40,
-        );
-        expect(adapter.state.stripAt(0).pan.display, 'C');
-
-        adapter.applyRouterFeedback(
-          const OmcHostPanFeedback(strip: 0, value14: 10000),
-          nowMs: 50,
-        );
-        expect(adapter.state.stripAt(0).pan.display, isEmpty);
-      },
-    );
+      adapter.applyRouterFeedback(
+        const OmcHostPanFeedback(strip: 0, value14: 10000),
+        nowMs: 50,
+      );
+      expect(adapter.state.stripAt(0).pan.value14, 10000);
+      expect(adapter.state.stripAt(0).pan.display, 'C');
+    });
 
     test(
       'scoped mixer|transport snapshot preserves existing QC, EQ, and Sends',

@@ -19,6 +19,8 @@ enum SurfaceStripButton {
   editor,
   instrument,
   vPotPress,
+  automationRead,
+  automationWrite,
 }
 
 sealed class SurfaceAction {
@@ -80,6 +82,7 @@ final class SurfaceParameterAction extends SurfaceAction {
     required this.paramIndex,
     required this.value14,
     this.isFinal = false,
+    this.isSwitch = false,
   });
 
   final OmcHostDomain domain;
@@ -87,6 +90,10 @@ final class SurfaceParameterAction extends SurfaceAction {
   final int paramIndex;
   final int value14;
   final bool isFinal;
+
+  /// A press or release of an on/off parameter. The host answers with its own
+  /// state, which must not be filtered out as an echo of the press.
+  final bool isSwitch;
 }
 
 /// Ownership lease binding an active gesture to its originating route, session,
@@ -532,6 +539,7 @@ final class SurfaceActionDispatcher {
         :final paramIndex,
         :final value14,
         :final isFinal,
+        :final isSwitch,
       ):
         if (protocol == SurfaceProtocol.mackieControl) {
           return const SurfaceDispatchResult(
@@ -564,6 +572,7 @@ final class SurfaceActionDispatcher {
               ),
               nowMs,
               isFinal: isFinal,
+              acceptFeedback: isSwitch,
             ),
             MidiEvent(
               OmcHostCcFraming.buildCcUmp(
@@ -574,6 +583,7 @@ final class SurfaceActionDispatcher {
               ),
               nowMs,
               isFinal: isFinal,
+              acceptFeedback: isSwitch,
             ),
           ],
         );

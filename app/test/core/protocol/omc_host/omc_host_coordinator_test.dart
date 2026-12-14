@@ -106,7 +106,7 @@ void _sendFullSnapshot(
 
 void main() {
   test(
-    'enforces handshake retry backoff, waitingForAdapter, and incompatibility',
+    'enforces steady handshake retries, waitingForAdapter, and incompatibility',
     () {
       final coordinator = OmcHostCoordinator();
       expect(coordinator.status, MixerSessionStatus.disabled);
@@ -128,51 +128,25 @@ void main() {
         [OmcHostMessageType.hello],
       );
 
-      // Retries at 250 ms, 500 ms, 1000 ms, 2000 ms.
-      coordinator.poll(349);
+      // Retries once a second.
+      coordinator.poll(1099);
       expect(coordinator.takeOutboundEvents(), isEmpty);
+      for (final nowMs in [1100, 2100, 3100, 4100]) {
+        coordinator.poll(nowMs);
+        expect(
+          _decodeOutboundEnvelopes(
+            coordinator.takeOutboundEvents(),
+          ).map((e) => e.type),
+          [OmcHostMessageType.hello],
+        );
+        expect(coordinator.status, MixerSessionStatus.negotiating);
+      }
 
-      coordinator.poll(350); // +250 ms
-      expect(
-        _decodeOutboundEnvelopes(
-          coordinator.takeOutboundEvents(),
-        ).map((e) => e.type),
-        [OmcHostMessageType.hello],
-      );
-
-      coordinator.poll(850); // +500 ms
-      expect(
-        _decodeOutboundEnvelopes(
-          coordinator.takeOutboundEvents(),
-        ).map((e) => e.type),
-        [OmcHostMessageType.hello],
-      );
-
-      coordinator.poll(1850); // +1000 ms
-      expect(
-        _decodeOutboundEnvelopes(
-          coordinator.takeOutboundEvents(),
-        ).map((e) => e.type),
-        [OmcHostMessageType.hello],
-      );
-
-      coordinator.poll(3850); // +2000 ms
-      expect(
-        _decodeOutboundEnvelopes(
-          coordinator.takeOutboundEvents(),
-        ).map((e) => e.type),
-        [OmcHostMessageType.hello],
-      );
-
-      // After final grace window, transition to waitingForAdapter.
-      coordinator.poll(5850);
+      // Then reports the missing adapter and keeps calling at the same pace.
+      coordinator.poll(5100);
       expect(coordinator.status, MixerSessionStatus.waitingForAdapter);
-
-      // Retries every 5 s while waiting for adapter.
-      coordinator.poll(10849);
+      coordinator.poll(5150);
       expect(coordinator.status, MixerSessionStatus.waitingForAdapter);
-      coordinator.poll(10850);
-      expect(coordinator.status, MixerSessionStatus.negotiating);
       expect(
         _decodeOutboundEnvelopes(
           coordinator.takeOutboundEvents(),

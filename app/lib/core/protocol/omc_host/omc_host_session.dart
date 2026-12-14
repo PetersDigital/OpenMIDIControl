@@ -172,6 +172,13 @@ final class OmcHostSession {
       _controlQueue.removeWhere(
         (pending) => pending.type == OmcHostMessageType.ping,
       );
+    } else if (payload is OmcGestureBeginPayload) {
+      // A repeat of the previous release must not end this new touch.
+      _controlQueue.removeWhere(
+        (pending) =>
+            pending.type == OmcHostMessageType.gestureEnd &&
+            _gestureTarget(pending.payload) == _gestureTarget(payload),
+      );
     }
     if (payload.type.defaultLane == OmcHostLane.control) {
       if (immediatePreempt) {
@@ -215,7 +222,20 @@ final class OmcHostSession {
     );
     _nextControlMarker = result.nextMarker;
     _txTag3 = (_txTag3 + 1) & 0x07;
-    // Control release always preempts an active control transmission if needed.
+    // This release also ends any touch the host has not confirmed yet. Sending
+    // that touch later would leave the host control held.
+    bool isSameControl(OmcHostEnvelope other) =>
+        other.type == OmcHostMessageType.gestureBegin &&
+        _gestureTarget(other.payload) == (domain, slot, paramIndex);
+    _controlQueue.removeWhere(isSameControl);
+    // The release goes out at once; anything else still unconfirmed is repeated
+    // after it. The host ignores repeats it has already applied.
+    final displaced = _inflight[OmcHostLane.control]?.envelope;
+    if (displaced != null &&
+        _isRepeatedAfterRelease(displaced.type) &&
+        !isSameControl(displaced)) {
+      _controlQueue.addFirst(displaced);
+    }
     _inflight[OmcHostLane.control] = OmcHostPendingTx(
       envelope: envelope,
       frames: result.frames,
@@ -225,6 +245,26 @@ final class OmcHostSession {
     );
     return [for (final frame in result.frames) ...frame];
   }
+
+  static (OmcHostDomain, int, int)? _gestureTarget(OmcHostPayload payload) =>
+      switch (payload) {
+        OmcGestureBeginPayload(:final domain, :final slot, :final paramIndex) ||
+        OmcGestureEndPayload(
+          :final domain,
+          :final slot,
+          :final paramIndex,
+        ) => (domain, slot, paramIndex),
+        _ => null,
+      };
+
+  static bool _isRepeatedAfterRelease(OmcHostMessageType type) =>
+      type == OmcHostMessageType.gestureBegin ||
+      type == OmcHostMessageType.gestureEnd ||
+      type == OmcHostMessageType.action;
+
+  /// Restarts the retry clock once [lane]'s frames have actually been sent.
+  void markLaneSent(OmcHostLane lane, int nowMs) =>
+      _inflight[lane]?.sentAtMs = nowMs;
 
   /// Drains at most one outstanding message per lane (Control prioritized first).
   List<int> drainOutboundUmp(int nowMs, {int group = 0}) {
@@ -327,6 +367,11 @@ final class OmcHostSession {
       if (pending == null ||
           pending.envelope.sequence != payload.ackedSequence ||
           pending.envelope.type != payload.ackedType) {
+        _controlQueue.removeWhere(
+          (queued) =>
+              queued.sequence == payload.ackedSequence &&
+              queued.type == payload.ackedType,
+        );
         events.add(
           OmcHostStaleDropped('Stale ACK seq ${payload.ackedSequence}'),
         );

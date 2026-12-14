@@ -4,6 +4,7 @@
 import '../../models/midi_event.dart';
 import '../../router/nodes/sink_node.dart';
 import 'omc_host_cc_transport.dart';
+import 'omc_host_message.dart';
 
 sealed class OmcHostRouterFeedback {
   const OmcHostRouterFeedback();
@@ -34,6 +35,40 @@ final class OmcHostPanFeedback extends OmcHostRouterFeedback {
   const OmcHostPanFeedback({required this.strip, required this.value14});
 
   final int strip;
+  final int value14;
+}
+
+final class OmcHostStripButtonFeedback extends OmcHostRouterFeedback {
+  const OmcHostStripButtonFeedback({
+    required this.strip,
+    required this.note,
+    required this.lit,
+  });
+
+  final int strip;
+  final int note;
+  final bool lit;
+}
+
+final class OmcHostTransportLedFeedback extends OmcHostRouterFeedback {
+  const OmcHostTransportLedFeedback({required this.note, required this.lit});
+
+  final int note;
+  final bool lit;
+}
+
+/// Live Quick Control, EQ, or Send value.
+final class OmcHostParameterFeedback extends OmcHostRouterFeedback {
+  const OmcHostParameterFeedback({
+    required this.domain,
+    required this.slot,
+    required this.paramIndex,
+    required this.value14,
+  });
+
+  final OmcHostDomain domain;
+  final int slot;
+  final int paramIndex;
   final int value14;
 }
 
@@ -98,12 +133,13 @@ final class OmcHostProtocolNode extends SinkNode {
 
   final OmcHostCcLaneReceiver _controlReceiver;
   final OmcHostCcLaneReceiver _metadataReceiver;
-  final OmcHostHighResCcPairTracker _panTracker = OmcHostHighResCcPairTracker();
+  final OmcHostHighResCcPairTracker _pairTracker =
+      OmcHostHighResCcPairTracker();
 
   void reset() {
     _controlReceiver.reset();
     _metadataReceiver.reset();
-    _panTracker.reset();
+    _pairTracker.reset();
   }
 
   @override
@@ -153,6 +189,32 @@ final class OmcHostProtocolNode extends SinkNode {
       }
     }
 
+    if (st == 0xB0) {
+      final target = OmcHostCcConstants.extendedTarget(
+        ch,
+        d1 % OmcHostCcConstants.extendedLsbOffset,
+      );
+      if (target != null && d1 < OmcHostCcConstants.extendedLsbOffset * 2) {
+        final value14 = _pairTracker.consume(
+          channel: ch,
+          cc: d1,
+          value7: d2,
+          nowMs: event.timestamp,
+        );
+        if (value14 != null) {
+          onFeedback(
+            OmcHostParameterFeedback(
+              domain: target.domain,
+              slot: target.slot,
+              paramIndex: target.paramIndex,
+              value14: value14,
+            ),
+          );
+        }
+        return true;
+      }
+    }
+
     if (ch >= 0 && ch <= OmcHostCcConstants.masterChannel) {
       if (st == 0xE0) {
         final value14 =
@@ -166,7 +228,7 @@ final class OmcHostProtocolNode extends SinkNode {
       if (st == 0xB0 &&
           (d1 == OmcHostCcConstants.panMsbCc ||
               d1 == OmcHostCcConstants.panLsbCc)) {
-        final pan14 = _panTracker.consume(
+        final pan14 = _pairTracker.consume(
           channel: ch,
           cc: d1,
           value7: d2,
@@ -177,10 +239,32 @@ final class OmcHostProtocolNode extends SinkNode {
         }
         return true;
       }
+      if ((st == 0x90 || st == 0x80) && d1 >= 0 && d1 <= 10) {
+        onFeedback(
+          OmcHostStripButtonFeedback(
+            strip: ch,
+            note: d1,
+            lit: _isNoteLit(event),
+          ),
+        );
+        return true;
+      }
+    }
+
+    if (ch == OmcHostCcConstants.transportChannel &&
+        (st == 0x90 || st == 0x80) &&
+        d1 >= 0 &&
+        d1 <= 13) {
+      onFeedback(OmcHostTransportLedFeedback(note: d1, lit: _isNoteLit(event)));
+      return true;
     }
 
     return false;
   }
+
+  /// MIDI 2.0 notes carry velocity in the second word, not in `data2`.
+  static bool _isNoteLit(MidiEvent event) =>
+      event.status == 0x90 && (event.noteVelocity16 ?? event.data2) > 0;
 
   static int _ccValue7(MidiEvent event) {
     final word1 = event.ccValue32;

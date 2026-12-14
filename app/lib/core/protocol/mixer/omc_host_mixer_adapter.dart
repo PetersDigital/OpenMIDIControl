@@ -6,6 +6,7 @@ import '../omc_host/omc_host_protocol_node.dart';
 import '../omc_host/omc_host_session.dart';
 import '../omc_host/omc_host_snapshot.dart';
 import 'mixer_state.dart';
+import 'surface_action_dispatcher.dart' show SurfaceStripButton;
 
 /// Projects OMC-HP snapshots, deltas, and real-time feedback into [MixerState].
 final class OmcHostMixerAdapter {
@@ -20,6 +21,116 @@ final class OmcHostMixerAdapter {
 
   MixerState get state => _state;
 
+  /// Delta text trails live values; within this window its value is outdated.
+  static const int _liveValueWindowMs = 350;
+
+  /// Strip switches share the motion map above the two continuous fields.
+  static const int _switchParamBase = 16;
+
+  /// When each control last moved through live feedback or a local touch.
+  final Map<MixerParameterKey, int> _movedAtMs = <MixerParameterKey, int>{};
+  int? _snapshotBeganMs;
+
+  static MixerParameterKey _key(OmcHostDomain domain, int slot, int param) =>
+      (domain: domain, slot: slot, paramIndex: param);
+
+  void _noteMoved(OmcHostDomain domain, int slot, int param, int nowMs) =>
+      _movedAtMs[_key(domain, slot, param)] = nowMs;
+
+  bool _movedRecently(OmcHostDomain domain, int slot, int param, int nowMs) {
+    final movedAt = _movedAtMs[_key(domain, slot, param)];
+    return movedAt != null && nowMs - movedAt < _liveValueWindowMs;
+  }
+
+  /// EQ band on/bypass, and send on and pre/post.
+  static bool _isSwitch(OmcHostDomain domain, int param) => switch (domain) {
+    OmcHostDomain.eq => param == 0,
+    OmcHostDomain.send => param == 1 || param == 2,
+    _ => false,
+  };
+
+  /// A moving control ignores older record values. Switches take them, so a
+  /// lost live message cannot leave one in the wrong position.
+  bool _keepsLiveValue(OmcHostDomain domain, int slot, int param, int nowMs) =>
+      !_isSwitch(domain, param) && _movedRecently(domain, slot, param, nowMs);
+
+  /// Marks the start of a snapshot so newer live values survive its commit.
+  void noteSnapshotBegan(int nowMs) => _snapshotBeganMs = nowMs;
+
+  bool _movedDuringSnapshot(OmcHostDomain domain, int slot, int param) {
+    final began = _snapshotBeganMs;
+    final movedAt = _movedAtMs[_key(domain, slot, param)];
+    return began != null && movedAt != null && movedAt >= began;
+  }
+
+  /// Applies an accepted touch value at once. The host text follows later.
+  MixerState applyLocalWrite(
+    OmcHostDomain domain,
+    int slot,
+    int paramIndex,
+    int value14, {
+    int nowMs = 0,
+  }) {
+    if (domain == OmcHostDomain.mixer) {
+      return applyRouterFeedback(
+        paramIndex == 0
+            ? OmcHostFaderFeedback(strip: slot, value14: value14)
+            : OmcHostPanFeedback(strip: slot, value14: value14),
+        nowMs: nowMs,
+      );
+    }
+    return applyRouterFeedback(
+      OmcHostParameterFeedback(
+        domain: domain,
+        slot: slot,
+        paramIndex: paramIndex,
+        value14: value14,
+      ),
+      nowMs: nowMs,
+    );
+  }
+
+  /// Applies a live parameter record, keeping a value that is being moved.
+  MixerState applyParameterState(
+    OmcParameterStatePayload payload, {
+    bool textOnly = false,
+    int nowMs = 0,
+  }) {
+    final existing = _state.parameterAt(
+      payload.domain,
+      payload.slot,
+      payload.paramIndex,
+    );
+    final keepValue =
+        textOnly ||
+        _keepsLiveValue(
+          payload.domain,
+          payload.slot,
+          payload.paramIndex,
+          nowMs,
+        );
+    final value14 = keepValue
+        ? existing.value14
+        : payload.value14.clamp(0, 16383);
+    _state = _state
+        .replaceParameter(
+          payload.domain,
+          payload.slot,
+          payload.paramIndex,
+          MixerParameterState(
+            availability: _mapAvailability(payload.availability),
+            value14: value14,
+            boolValue: value14 >= 8192,
+            label: payload.label,
+            display: payload.display,
+            units: payload.units,
+            updatedAtMs: nowMs,
+          ),
+        )
+        .copyWith(revision: payload.revision, updatedAtMs: nowMs);
+    return _state;
+  }
+
   MixerState setSessionStatus(
     MixerSessionStatus status, {
     int? sessionId,
@@ -29,6 +140,10 @@ final class OmcHostMixerAdapter {
     bool clearStrips = false,
     int nowMs = 0,
   }) {
+    if (clearStrips) {
+      _movedAtMs.clear();
+      _snapshotBeganMs = null;
+    }
     _state = _state.copyWith(
       session: _state.session.copyWith(
         status: status,
@@ -94,23 +209,10 @@ final class OmcHostMixerAdapter {
         } else if (envelope.payload case OmcBankStatePayload()) {
           _applyBank(envelope.payload as OmcBankStatePayload, nowMs: nowMs);
         } else if (envelope.payload case OmcParameterStatePayload()) {
-          final p = envelope.payload as OmcParameterStatePayload;
-          _state = _state
-              .replaceParameter(
-                p.domain,
-                p.slot,
-                p.paramIndex,
-                MixerParameterState(
-                  availability: _mapAvailability(p.availability),
-                  value14: p.value14.clamp(0, 16383),
-                  boolValue: p.value14 >= 8192,
-                  label: p.label,
-                  display: p.display,
-                  units: p.units,
-                  updatedAtMs: nowMs,
-                ),
-              )
-              .copyWith(revision: p.revision, updatedAtMs: nowMs);
+          applyParameterState(
+            envelope.payload as OmcParameterStatePayload,
+            nowMs: nowMs,
+          );
         }
       case OmcHostAckReceived():
       case OmcHostNackReceived():
@@ -143,7 +245,10 @@ final class OmcHostMixerAdapter {
                 updatedAtMs: nowMs,
               );
             }
-            return _mapStrip(raw, snapshot.sessionId, nowMs);
+            return _keepNewerLiveState(
+              _mapStrip(raw, snapshot.sessionId, nowMs),
+              _state.stripAt(slot),
+            );
           })
         : null;
 
@@ -162,14 +267,15 @@ final class OmcHostMixerAdapter {
       nextParams.removeWhere((key, _) => key.domain == OmcHostDomain.send);
     }
     for (final p in snapshot.parameters) {
-      nextParams[(
-        domain: p.domain,
-        slot: p.slot,
-        paramIndex: p.paramIndex,
-      )] = MixerParameterState(
+      final key = _key(p.domain, p.slot, p.paramIndex);
+      final live = _movedDuringSnapshot(p.domain, p.slot, p.paramIndex)
+          ? _state.parameters[key]
+          : null;
+      final value14 = live?.value14 ?? p.value14;
+      nextParams[key] = MixerParameterState(
         availability: _mapAvailability(p.availability),
-        value14: p.value14,
-        boolValue: p.value14 >= 8192,
+        value14: value14,
+        boolValue: value14 >= 8192,
         label: p.label,
         display: p.display,
         units: p.units,
@@ -204,10 +310,70 @@ final class OmcHostMixerAdapter {
     }
 
     _state = next;
+    _snapshotBeganMs = null;
     for (final delta in snapshot.bufferedDeltas) {
       applyDelta(delta, nowMs: nowMs);
     }
     return _state;
+  }
+
+  /// Meters are never part of a snapshot, and live values that changed while it
+  /// was in transit are newer than its records.
+  MixerStripState _keepNewerLiveState(
+    MixerStripState next,
+    MixerStripState live,
+  ) {
+    MixerParameterState value(
+      int param,
+      MixerParameterState fromSnapshot,
+      MixerParameterState current,
+    ) => _movedDuringSnapshot(OmcHostDomain.mixer, next.slot, param)
+        ? fromSnapshot.copyWith(
+            value14: current.value14,
+            boolValue: current.boolValue,
+          )
+        : fromSnapshot;
+    MixerParameterState button(
+      SurfaceStripButton button,
+      MixerParameterState fromSnapshot,
+      MixerParameterState current,
+    ) => value(_switchParamBase + button.index, fromSnapshot, current);
+
+    return next.copyWith(
+      meter: live.meter,
+      volume: value(0, next.volume, live.volume),
+      pan: value(1, next.pan, live.pan),
+      recordEnable: button(
+        SurfaceStripButton.recordArm,
+        next.recordEnable,
+        live.recordEnable,
+      ),
+      solo: button(SurfaceStripButton.solo, next.solo, live.solo),
+      mute: button(SurfaceStripButton.mute, next.mute, live.mute),
+      selected: button(SurfaceStripButton.select, next.selected, live.selected),
+      monitor: button(SurfaceStripButton.monitor, next.monitor, live.monitor),
+      listen: button(SurfaceStripButton.listen, next.listen, live.listen),
+      editorOpen: button(
+        SurfaceStripButton.editor,
+        next.editorOpen,
+        live.editorOpen,
+      ),
+      instrumentOpen: button(
+        SurfaceStripButton.instrument,
+        next.instrumentOpen,
+        live.instrumentOpen,
+      ),
+      automationRead: button(
+        SurfaceStripButton.automationRead,
+        next.automationRead,
+        live.automationRead,
+      ),
+      automationWrite: button(
+        SurfaceStripButton.automationWrite,
+        next.automationWrite,
+        live.automationWrite,
+      ),
+    );
   }
 
   MixerState applyRouterFeedback(
@@ -258,17 +424,14 @@ final class OmcHostMixerAdapter {
       case OmcHostFaderFeedback(:final strip, :final value14):
         if (strip < 0 || strip >= MixerState.totalSlots) return _state;
         final current = _state.stripAt(strip);
-        final clamped = value14.clamp(0, 16383);
+        _noteMoved(OmcHostDomain.mixer, strip, 0, nowMs);
         _state = _state
             .replaceStrip(
               strip,
               current.copyWith(
                 volume: current.volume.copyWith(
                   availability: MixerAvailability.available,
-                  value14: clamped,
-                  display: clamped != current.volume.value14
-                      ? ''
-                      : current.volume.display,
+                  value14: value14.clamp(0, 16383),
                   updatedAtMs: nowMs,
                 ),
                 updatedAtMs: nowMs,
@@ -280,17 +443,14 @@ final class OmcHostMixerAdapter {
       case OmcHostPanFeedback(:final strip, :final value14):
         if (strip < 0 || strip >= MixerState.totalSlots) return _state;
         final current = _state.stripAt(strip);
-        final clamped = value14.clamp(0, 16383);
+        _noteMoved(OmcHostDomain.mixer, strip, 1, nowMs);
         _state = _state
             .replaceStrip(
               strip,
               current.copyWith(
                 pan: current.pan.copyWith(
                   availability: MixerAvailability.available,
-                  value14: clamped,
-                  display: clamped != current.pan.value14
-                      ? ''
-                      : current.pan.display,
+                  value14: value14.clamp(0, 16383),
                   updatedAtMs: nowMs,
                 ),
                 updatedAtMs: nowMs,
@@ -298,16 +458,129 @@ final class OmcHostMixerAdapter {
             )
             .copyWith(updatedAtMs: nowMs);
         return _state;
+
+      case OmcHostParameterFeedback(
+        :final domain,
+        :final slot,
+        :final paramIndex,
+        :final value14,
+      ):
+        // Until its page is loaded there is no label or range to show it with.
+        final existing = _state.parameters[_key(domain, slot, paramIndex)];
+        if (existing == null) return _state;
+        _noteMoved(domain, slot, paramIndex, nowMs);
+        final clamped = value14.clamp(0, 16383);
+        _state = _state
+            .replaceParameter(
+              domain,
+              slot,
+              paramIndex,
+              existing.copyWith(
+                value14: clamped,
+                boolValue: clamped >= 8192,
+                updatedAtMs: nowMs,
+              ),
+            )
+            .copyWith(updatedAtMs: nowMs);
+        return _state;
+
+      case OmcHostStripButtonFeedback(:final strip, :final note, :final lit):
+        if (strip < 0 || strip >= MixerState.totalSlots) return _state;
+        final current = _state.stripAt(strip);
+        _noteMoved(OmcHostDomain.mixer, strip, _switchParamBase + note, nowMs);
+        MixerParameterState boolVal(MixerParameterState existing) =>
+            existing.copyWith(
+              availability: MixerAvailability.available,
+              value14: lit ? 16383 : 0,
+              boolValue: lit,
+              updatedAtMs: nowMs,
+            );
+        final updated = switch (note) {
+          0 => current.copyWith(
+            recordEnable: boolVal(current.recordEnable),
+            updatedAtMs: nowMs,
+          ),
+          1 => current.copyWith(
+            solo: boolVal(current.solo),
+            updatedAtMs: nowMs,
+          ),
+          2 => current.copyWith(
+            mute: boolVal(current.mute),
+            updatedAtMs: nowMs,
+          ),
+          3 => current.copyWith(
+            selected: boolVal(current.selected),
+            updatedAtMs: nowMs,
+          ),
+          4 => current.copyWith(
+            monitor: boolVal(current.monitor),
+            updatedAtMs: nowMs,
+          ),
+          5 => current.copyWith(
+            listen: boolVal(current.listen),
+            updatedAtMs: nowMs,
+          ),
+          6 => current.copyWith(
+            editorOpen: boolVal(current.editorOpen),
+            updatedAtMs: nowMs,
+          ),
+          7 => current.copyWith(
+            instrumentOpen: boolVal(current.instrumentOpen),
+            updatedAtMs: nowMs,
+          ),
+          9 => current.copyWith(
+            automationRead: boolVal(current.automationRead),
+            updatedAtMs: nowMs,
+          ),
+          10 => current.copyWith(
+            automationWrite: boolVal(current.automationWrite),
+            updatedAtMs: nowMs,
+          ),
+          _ => current,
+        };
+        _state = _state
+            .replaceStrip(strip, updated)
+            .copyWith(updatedAtMs: nowMs);
+        return _state;
+
+      case OmcHostTransportLedFeedback(:final note, :final lit):
+        MixerParameterState flagVal(bool value) => MixerParameterState(
+          availability: MixerAvailability.available,
+          value14: value ? 16383 : 0,
+          boolValue: value,
+          updatedAtMs: nowMs,
+        );
+        final nextTransport = switch (note) {
+          0 => _state.transport.copyWith(playing: flagVal(lit)),
+          1 when lit => _state.transport.copyWith(playing: flagVal(false)),
+          2 => _state.transport.copyWith(recording: flagVal(lit)),
+          3 => _state.transport.copyWith(cycle: flagVal(lit)),
+          _ => null,
+        };
+        if (nextTransport == null) return _state;
+        _state = _state.copyWith(transport: nextTransport, updatedAtMs: nowMs);
+        return _state;
     }
   }
 
-  MixerState applyDelta(OmcDeltaPayload delta, {int nowMs = 0}) {
+  /// Applies a live text/value record. The value is skipped when [textOnly] is
+  /// set or when the control is moving, because live feedback is newer.
+  MixerState applyDelta(
+    OmcDeltaPayload delta, {
+    bool textOnly = false,
+    int nowMs = 0,
+  }) {
     if (delta.kind == OmcHostDeltaKind.parameter) {
       final domain = OmcHostDomain.fromId((delta.slot >>> 4) & 0x0F);
       final slotIdx = delta.slot & 0x0F;
       if (domain == null) return _state;
       final existing = _state.parameterAt(domain, slotIdx, delta.fieldOrParam);
       final availability = _mapAvailability(delta.availability);
+      final value14 =
+          textOnly ||
+              _keepsLiveValue(domain, slotIdx, delta.fieldOrParam, nowMs)
+          ? existing.value14
+          : delta.value14;
       _state = _state
           .replaceParameter(
             domain,
@@ -315,8 +588,8 @@ final class OmcHostMixerAdapter {
             delta.fieldOrParam,
             existing.copyWith(
               availability: availability,
-              value14: delta.value14,
-              boolValue: delta.value14 >= 8192,
+              value14: value14,
+              boolValue: value14 >= 8192,
               display: delta.text,
               units: delta.units,
               updatedAtMs: nowMs,
@@ -344,8 +617,8 @@ final class OmcHostMixerAdapter {
         volume: strip.volume.copyWith(
           availability: availability,
           value14:
-              (strip.volume.updatedAtMs > 0 &&
-                  (nowMs - strip.volume.updatedAtMs) < 350)
+              textOnly ||
+                  _movedRecently(OmcHostDomain.mixer, delta.slot, 0, nowMs)
               ? strip.volume.value14
               : delta.value14,
           display: delta.text,
@@ -358,8 +631,8 @@ final class OmcHostMixerAdapter {
         pan: strip.pan.copyWith(
           availability: availability,
           value14:
-              (strip.pan.updatedAtMs > 0 &&
-                  (nowMs - strip.pan.updatedAtMs) < 350)
+              textOnly ||
+                  _movedRecently(OmcHostDomain.mixer, delta.slot, 1, nowMs)
               ? strip.pan.value14
               : delta.value14,
           display: delta.text,
@@ -401,15 +674,9 @@ final class OmcHostMixerAdapter {
       ),
       _ => strip,
     };
-    final nextBank = delta.fieldOrParam == 7 && delta.value14 != 0
-        ? _state.bank.copyWith(
-            selectedSlot: delta.slot,
-            selectedTrackId: updated.trackId,
-          )
-        : null;
     _state = _state
         .replaceStrip(delta.slot, updated)
-        .copyWith(bank: nextBank, revision: delta.revision, updatedAtMs: nowMs);
+        .copyWith(revision: delta.revision, updatedAtMs: nowMs);
     return _state;
   }
 

@@ -35,6 +35,32 @@ abstract final class OmcHostCcConstants {
 
   static int channelForLane(OmcHostLane lane) =>
       lane == OmcHostLane.control ? controlChannel : metadataChannel;
+
+  /// Extended parameters use MSB `CC 0..31` with the LSB always 32 higher.
+  static const int extendedLsbOffset = 32;
+
+  /// Maps an extended-domain MSB controller back to its parameter.
+  static ({OmcHostDomain domain, int slot, int paramIndex})? extendedTarget(
+    int channel,
+    int msbCc,
+  ) => switch (channel) {
+    quickControlChannel when msbCc >= 16 && msbCc <= 31 => (
+      domain: OmcHostDomain.quickControl,
+      slot: (msbCc - 16) ~/ 8,
+      paramIndex: (msbCc - 16) % 8,
+    ),
+    eqChannel when msbCc >= 0 && msbCc <= 20 => (
+      domain: OmcHostDomain.eq,
+      slot: msbCc ~/ 5,
+      paramIndex: msbCc % 5,
+    ),
+    sendChannel when msbCc >= 0 && msbCc <= 31 => (
+      domain: OmcHostDomain.send,
+      slot: msbCc ~/ 4,
+      paramIndex: msbCc % 4,
+    ),
+    _ => null,
+  };
 }
 
 /// Pure helpers for link-layer CC framing and UMP word construction.
@@ -183,9 +209,13 @@ final class OmcHostLaneEnvelopeReady extends OmcHostLaneEvent {
 }
 
 final class OmcHostLaneFrameAcked extends OmcHostLaneEvent {
-  const OmcHostLaneFrameAcked(this.marker);
+  const OmcHostLaneFrameAcked(
+    this.marker, {
+    this.channel = OmcHostCcConstants.controlChannel,
+  });
 
   final int marker;
+  final int channel;
 }
 
 final class OmcHostLaneFrameNacked extends OmcHostLaneEvent {
@@ -233,7 +263,7 @@ final class OmcHostCcLaneReceiver {
   OmcHostLaneEvent? handleCc(int cc, int value) {
     final v = value & 0x7F;
     if (cc == OmcHostCcConstants.frameAckCc) {
-      return OmcHostLaneFrameAcked(v);
+      return OmcHostLaneFrameAcked(v, channel: channel);
     }
     if (cc == OmcHostCcConstants.frameNackCc) {
       return OmcHostLaneFrameNacked(v, channel: channel);
@@ -369,9 +399,13 @@ final class OmcHostCcLaneReceiver {
 final class OmcHostHighResCcPairTracker {
   OmcHostHighResCcPairTracker({this.pairTimeoutMs = 40});
 
+  /// Pan plus every extended MSB controller share one `channel x CC 0..31` table.
+  static const int _pairCount = 16 * OmcHostCcConstants.extendedLsbOffset;
+
   final int pairTimeoutMs;
-  final Int32List _pendingMsb = Int32List(16)..fillRange(0, 16, -1);
-  final Int32List _pendingMsbAtMs = Int32List(16);
+  final Int32List _pendingMsb = Int32List(_pairCount)
+    ..fillRange(0, _pairCount, -1);
+  final Int32List _pendingMsbAtMs = Int32List(_pairCount);
 
   int? consume({
     required int channel,
@@ -379,28 +413,27 @@ final class OmcHostHighResCcPairTracker {
     required int value7,
     required int nowMs,
   }) {
-    final ch = channel & 0x0F;
+    const lsbOffset = OmcHostCcConstants.extendedLsbOffset;
+    if (cc < 0 || cc >= lsbOffset * 2) return null;
     final v = value7 & 0x7F;
-    if (cc == OmcHostCcConstants.panMsbCc) {
-      _pendingMsb[ch] = v;
-      _pendingMsbAtMs[ch] = nowMs;
+    final pair = ((channel & 0x0F) * lsbOffset) + (cc % lsbOffset);
+    if (cc < lsbOffset) {
+      _pendingMsb[pair] = v;
+      _pendingMsbAtMs[pair] = nowMs;
       return null;
     }
-    if (cc == OmcHostCcConstants.panLsbCc) {
-      final msb = _pendingMsb[ch];
-      final ageMs = nowMs - _pendingMsbAtMs[ch];
-      _pendingMsb[ch] = -1;
-      if (msb < 0 || ageMs < 0 || ageMs > pairTimeoutMs) {
-        return null;
-      }
-      return (msb << 7) | v;
+    final msb = _pendingMsb[pair];
+    final ageMs = nowMs - _pendingMsbAtMs[pair];
+    _pendingMsb[pair] = -1;
+    if (msb < 0 || ageMs < 0 || ageMs > pairTimeoutMs) {
+      return null;
     }
-    return null;
+    return (msb << 7) | v;
   }
 
   void reset() {
-    _pendingMsb.fillRange(0, 16, -1);
-    _pendingMsbAtMs.fillRange(0, 16, 0);
+    _pendingMsb.fillRange(0, _pairCount, -1);
+    _pendingMsbAtMs.fillRange(0, _pairCount, 0);
   }
 }
 

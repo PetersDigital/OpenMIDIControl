@@ -327,6 +327,46 @@ void main() {
     },
   );
 
+  for (final (protocol, isOwnPacket) in [
+    // FRAME_BEGIN on the control channel: the app repeats it until answered.
+    (
+      SurfaceProtocol.openHostProtocol,
+      (int word) => word & 0x00FFFF00 == 0x00BE7200,
+    ),
+    // Any note, sent by the bank button below.
+    (
+      SurfaceProtocol.mackieControl,
+      (int word) => word & 0x00F00000 == 0x00900000,
+    ),
+  ]) {
+    for (final (event, trigger) in [
+      ('connecting', (MidiService s) async => s.connectToDevice('usb')),
+      ('disconnecting', (MidiService s) async => s.disconnectDevice()),
+    ]) {
+      test('$event USB leaves the ${protocol.name} network surface '
+          'connected', () async {
+        await service.setSurfaceProtocolBindings((
+          wired: protocol,
+          network: protocol,
+        ));
+        await service.setRouteBindings((
+          generic: GenericMidiRoute.wired,
+          surface: McuSurfaceRoute.network,
+        ));
+        final port = (await service.openNetworkMidi(_config()))!;
+        final client = await _connect(service, port);
+
+        await trigger(service);
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        final next = client.packets.stream
+            .firstWhere((words) => isOwnPacket(words.first))
+            .timeout(const Duration(seconds: 3));
+        service.navigateMcuBank(TransportAction.bankRight);
+        expect(await next, isNotEmpty);
+      });
+    }
+  }
+
   test('header release stays on its original Generic route', () async {
     const note = NotePayload(channel: 0, note: 94);
     final release = service.beginGenericHeaderTransport(note)!;

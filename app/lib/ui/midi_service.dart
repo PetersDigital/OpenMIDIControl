@@ -36,6 +36,7 @@ import '../core/protocol/omc_host/omc_host_message.dart';
 import '../core/protocol/omc_host/omc_host_protocol_node.dart';
 import '../core/protocol/omc_host/omc_host_session.dart';
 import '../core/protocol/omc_host/omc_host_snapshot.dart';
+import '../core/protocol/omc_host/omc_host_tx_scheduler.dart';
 import '../core/router/midi_router.dart';
 import '../core/router/nodes/native_transport_sink_node.dart';
 import '../core/router/nodes/sink_node.dart';
@@ -414,11 +415,10 @@ class MidiService {
   late final OmcHostCoordinator _omcCoordinator = OmcHostCoordinator(
     session: OmcHostSession(baseRetryMs: 750),
     adapter: _omcMixer,
-    handshakeRetryDelaysMs: const <int>[1000, 1500, 2500, 4000],
+
     incompleteSnapshotTimeoutMs: 8000,
     recoveringProbeTimeoutMs: 1000,
     extendSnapshotTimeoutOnProgress: true,
-    debugLogger: (msg) => debugPrint('[OMC-HP] $msg'),
   );
   final _sharedMixerChanges = StreamController<MixerState>.broadcast();
   int _lastPanPageResetMs = -10000;
@@ -426,7 +426,8 @@ class MidiService {
   final _heldOmcGestures =
       <
         McuActionPayload,
-        (Object owner, SurfaceGestureLease lease, int value14)
+        // Buttons are held without a lease; only continuous targets own one.
+        (Object owner, SurfaceGestureLease? lease, int value14)
       >{};
   McuProtocolNode? _mcuProtocol;
   OmcHostProtocolNode? _omcProtocol;
@@ -436,11 +437,18 @@ class MidiService {
   bool _mcuModeRequested = false;
   bool _omcModeRequested = false;
   bool _networkOmcSurface = false;
-  bool _lastOmcReady = false;
+  bool _lastOmcLive = false;
   Timer? _omcPollTimer;
-  Timer? _omcFrameTimer;
-  final _omcPendingFrames = Queue<List<MidiEvent>>();
-  static const int _omcFrameIntervalMs = 38;
+  late final OmcHostFrameTxGate _omcFrameGate = OmcHostFrameTxGate(
+    send: _sendOmcEvents,
+    onLaneDrained: (channel) => _omcCoordinator.markLaneSent(
+      channel,
+      nowMs: _stopwatch.elapsedMilliseconds,
+    ),
+  );
+  late final OmcHostEdgeSpacer _omcEdgeSpacer = OmcHostEdgeSpacer(
+    send: (event) => _sendOmcEvents([event]),
+  );
   bool _autoModeRequested = false;
   int _autoRouteRequest = 0;
   SurfaceDetector? _surfaceDetector;
@@ -515,7 +523,8 @@ class MidiService {
   }
 
   bool get hasMcuRoute =>
-      _mcuProtocol != null || (_omcProtocol != null && _omcCoordinator.isReady);
+      _mcuProtocol != null ||
+      (_omcProtocol != null && _omcCoordinator.isSurfaceLive);
   bool get hasHeldMcuGesture =>
       _heldMcuGestures.isNotEmpty || _heldOmcGestures.isNotEmpty;
   bool get hasHeldMcuFader =>
@@ -844,6 +853,14 @@ class MidiService {
       sourceId: sourceId,
       group: group,
       onLaneEvent: (event) {
+        if (event case OmcHostLaneFrameAcked(:final channel, :final marker)) {
+          _omcFrameGate.acknowledge(channel, marker);
+        } else if (event case OmcHostLaneFrameNacked(
+          :final channel,
+          :final marker,
+        ) when !_omcFrameGate.reject(channel, marker)) {
+          return;
+        }
         _omcCoordinator.handleLaneEvent(
           event,
           nowMs: _stopwatch.elapsedMilliseconds,
@@ -885,74 +902,37 @@ class MidiService {
     if (_isDisposed || _omcPollTimer != null) return;
     _omcPollTimer = Timer.periodic(const Duration(milliseconds: 100), (_) {
       if (_isDisposed || _omcProtocol == null) return;
-      if (_omcPendingFrames.isNotEmpty) return;
+      if (_omcFrameGate.hasPending) return;
       _omcCoordinator.poll(_stopwatch.elapsedMilliseconds);
       _flushOmcOutputs();
     });
   }
 
-  void _onOmcFrameTimer() {
-    _omcFrameTimer = null;
-    if (_isDisposed || _omcProtocol == null) return;
-    _drainPendingOmcFrames();
+  void _sendOmcEvents(List<MidiEvent> events) {
+    if (_isDisposed || outgoingRouter.getNode('surfaceSink') == null) return;
+    outgoingRouter.process('surfaceSink', events);
   }
 
-  void _drainPendingOmcFrames() {
-    if (_isDisposed ||
-        _omcFrameTimer != null ||
-        _omcPendingFrames.isEmpty ||
-        outgoingRouter.getNode('surfaceSink') == null) {
-      return;
-    }
-    final frame = _omcPendingFrames.removeFirst();
-    outgoingRouter.process('surfaceSink', frame);
-    _omcFrameTimer = Timer(
-      const Duration(milliseconds: _omcFrameIntervalMs),
-      _onOmcFrameTimer,
-    );
-  }
-
-  static bool _isFramingControlCc(MidiEvent e) =>
-      e.status == 0xB0 &&
-      (e.channel == OmcHostCcConstants.controlChannel ||
-          e.channel == OmcHostCcConstants.metadataChannel) &&
-      e.data1 >= OmcHostCcConstants.dataCcMin &&
-      e.data1 <= OmcHostCcConstants.endCc;
-
+  /// Sends framed messages through the confirmation gate and button edges
+  /// through the spacer. Everything else leaves immediately.
   void _enqueueOutboundOmcEvents(List<MidiEvent> events) {
     final immediate = <MidiEvent>[];
-    List<MidiEvent>? currentFrame;
-    for (final e in events) {
-      if (_isFramingControlCc(e)) {
-        if (e.data1 == OmcHostCcConstants.beginCc) {
-          if (currentFrame != null) {
-            _omcPendingFrames.addLast(currentFrame);
-          }
-          currentFrame = <MidiEvent>[e];
-        } else if (currentFrame != null) {
-          currentFrame.add(e);
-          if (e.data1 == OmcHostCcConstants.endCc) {
-            _omcPendingFrames.addLast(currentFrame);
-            currentFrame = null;
-          }
-        } else {
-          immediate.add(e);
+    final frames = <List<MidiEvent>>[];
+    for (final event in events) {
+      if (OmcHostFrameTxGate.isFramedCc(event)) {
+        if (event.data1 == OmcHostCcConstants.beginCc) {
+          frames.add(<MidiEvent>[event]);
+        } else if (frames.isNotEmpty) {
+          frames.last.add(event);
         }
+      } else if (OmcHostEdgeSpacer.isNoteEdge(event)) {
+        _omcEdgeSpacer.submit(event);
       } else {
-        if (currentFrame != null) {
-          _omcPendingFrames.addLast(currentFrame);
-          currentFrame = null;
-        }
-        immediate.add(e);
+        immediate.add(event);
       }
     }
-    if (currentFrame != null) {
-      _omcPendingFrames.addLast(currentFrame);
-    }
-    if (immediate.isNotEmpty && outgoingRouter.getNode('surfaceSink') != null) {
-      outgoingRouter.process('surfaceSink', immediate);
-    }
-    _drainPendingOmcFrames();
+    if (immediate.isNotEmpty) _sendOmcEvents(immediate);
+    frames.forEach(_omcFrameGate.enqueue);
   }
 
   void _flushOmcOutputs() {
@@ -962,17 +942,27 @@ class MidiService {
       _enqueueOutboundOmcEvents(events);
     }
     final stateChanged = _omcCoordinator.takeStateChanged();
-    final isReady = _omcCoordinator.isReady;
+    final isLive = _omcCoordinator.isSurfaceLive;
     if (stateChanged &&
         effectiveSurfaceProtocol == SurfaceProtocol.openHostProtocol) {
       _emitSharedMixerState();
     }
-    if (isReady != _lastOmcReady) {
-      _lastOmcReady = isReady;
-      if (!isReady) {
-        _heldOmcGestures.clear();
-      }
+    if (isLive != _lastOmcLive) {
+      _lastOmcLive = isLive;
+      if (!isLive) _releaseHeldOmcGestures();
       _mcuRouteChanges.add(hasMcuRoute);
+    }
+  }
+
+  /// Forgets every touch, sending the release of each button still held.
+  void _releaseHeldOmcGestures() {
+    final buttons = [
+      for (final MapEntry(:key, :value) in _heldOmcGestures.entries)
+        if (value.$2 == null) key,
+    ];
+    _heldOmcGestures.clear();
+    for (final button in buttons) {
+      sendMcuSwitch(button, pressed: false);
     }
   }
 
@@ -983,17 +973,19 @@ class MidiService {
     _omcSessionRequest++;
     _omcPollTimer?.cancel();
     _omcPollTimer = null;
-    _omcFrameTimer?.cancel();
-    _omcFrameTimer = null;
-    _omcPendingFrames.clear();
-    final wasReady = _lastOmcReady;
+    _omcFrameGate.clear();
+    if (_omcProtocol != null) _releaseHeldOmcGestures();
+    _omcEdgeSpacer.releaseAll();
+    _omcFrameGate.clear();
+    final wasReady = _lastOmcLive;
     final nowMs = _stopwatch.elapsedMilliseconds;
     if (disableCoordinator) {
       _omcCoordinator.disable(nowMs: nowMs);
     } else {
       _omcCoordinator.onTransportLost(nowMs: nowMs);
     }
-    if (emitGoodbye && outgoingRouter.getNode('surfaceSink') != null) {
+    final ownsSink = _omcProtocol != null;
+    if (emitGoodbye && ownsSink) {
       final events = _omcCoordinator.takeOutboundEvents();
       if (events.isNotEmpty) {
         outgoingRouter.process('surfaceSink', events);
@@ -1005,15 +997,21 @@ class MidiService {
     _heldOmcGestures.clear();
     _omcProtocol = null;
     _networkOmcSurface = false;
-    _lastOmcReady = false;
+    _lastOmcLive = false;
     _mcuIngress.removeNode('omcProtocol');
-    final sink = outgoingRouter.getNode('surfaceSink');
-    if (sink is NativeTransportSinkNode) sink.dispose();
-    outgoingRouter.removeNode('surfaceSink');
+    if (ownsSink) _removeSurfaceSink();
     if (effectiveSurfaceProtocol == SurfaceProtocol.openHostProtocol) {
       _emitSharedMixerState();
     }
     if (wasReady) _mcuRouteChanges.add(false);
+  }
+
+  /// The Mackie and OMC-HP sessions share this sink. Only the session that is
+  /// using it may remove it, or a USB event would silence a network surface.
+  void _removeSurfaceSink() {
+    final sink = outgoingRouter.getNode('surfaceSink');
+    if (sink is NativeTransportSinkNode) sink.dispose();
+    outgoingRouter.removeNode('surfaceSink');
   }
 
   void _stopWiredOmcSession({bool emitGoodbye = false}) {
@@ -1266,6 +1264,7 @@ class MidiService {
   void stopMcuSession({bool releaseGestures = true}) {
     _mcuSessionRequest++;
     final hadRoute = hasMcuRoute;
+    final ownsSink = _mcuProtocol != null;
     if (releaseGestures) {
       for (final target in _heldMcuGestures.keys.toList(growable: false)) {
         endMcuGesture(target, _heldMcuGestures[target]!.owner);
@@ -1276,16 +1275,14 @@ class MidiService {
     _networkSurface = false;
     _setMcuStatus(McuSessionStatus.disconnected);
     _mcuIngress.removeNode('protocol');
-    final sink = outgoingRouter.getNode('surfaceSink');
-    if (sink is NativeTransportSinkNode) sink.dispose();
-    outgoingRouter.removeNode('surfaceSink');
+    if (ownsSink) _removeSurfaceSink();
     _mcuSurface.clear();
     _mcuMixer.clear(nowMs: _stopwatch.elapsedMilliseconds);
     if (effectiveSurfaceProtocol != SurfaceProtocol.openHostProtocol) {
       _emitSharedMixerState();
     }
     _lastPanPageResetMs = -10000;
-    if (hadRoute) _mcuRouteChanges.add(false);
+    if (hadRoute && !hasMcuRoute) _mcuRouteChanges.add(false);
   }
 
   void _stopWiredMcuSession({bool releaseGestures = true}) {
@@ -1349,10 +1346,21 @@ class MidiService {
 
   bool beginMcuGesture(McuActionPayload target, Object owner) {
     if (_omcProtocol != null) {
-      if (target.target != McuTarget.fader || target.strip == null) {
-        return false;
-      }
       if (_heldOmcGestures.containsKey(target)) return false;
+      if (target.target != McuTarget.fader) {
+        final press = _surfaceActionFromMcuSwitch(target, pressed: true);
+        if (press == null ||
+            !_omcCoordinator.dispatchAction(
+              press,
+              nowMs: _stopwatch.elapsedMilliseconds,
+            )) {
+          return false;
+        }
+        _heldOmcGestures[target] = (owner, null, 0);
+        _flushOmcOutputs();
+        return true;
+      }
+      if (target.strip == null) return false;
       final lease = _omcCoordinator.beginGesture(
         domain: OmcHostDomain.mixer,
         slot: target.strip!,
@@ -1385,10 +1393,12 @@ class MidiService {
       if (held == null || !identical(held.$1, owner) || target.strip == null) {
         return;
       }
-      _heldOmcGestures[target] = (owner, held.$2, value);
+      final lease = held.$2;
+      if (lease == null) return;
+      _heldOmcGestures[target] = (owner, lease, value);
       if (!isFinal) {
         final accepted = _omcCoordinator.updateGesture(
-          lease: held.$2,
+          lease: lease,
           action: SurfaceVolumeAction(
             strip: target.strip!,
             value14: value,
@@ -1416,8 +1426,13 @@ class MidiService {
       final held = _heldOmcGestures[target];
       if (held == null || !identical(held.$1, owner)) return;
       _heldOmcGestures.remove(target);
+      final lease = held.$2;
+      if (lease == null) {
+        sendMcuSwitch(target, pressed: false);
+        return;
+      }
       _omcCoordinator.endGesture(
-        lease: held.$2,
+        lease: lease,
         finalValue14: held.$3,
         nowMs: _stopwatch.elapsedMilliseconds,
       );
@@ -1463,11 +1478,7 @@ class MidiService {
   void tapMcuSwitch(McuActionPayload target) {
     if (_omcProtocol != null) {
       sendMcuSwitch(target, pressed: true);
-      Timer(const Duration(milliseconds: 30), () {
-        if (!_isDisposed && _omcProtocol != null) {
-          sendMcuSwitch(target, pressed: false);
-        }
-      });
+      sendMcuSwitch(target, pressed: false);
       return;
     }
     if (_mcuProtocol case final protocol?) {
@@ -1516,9 +1527,14 @@ class MidiService {
     if (_omcProtocol != null) {
       final nowMs = _stopwatch.elapsedMilliseconds;
       final currentPan = _omcCoordinator.mixerState.stripAt(strip).pan.value14;
-      final nextPan = (currentPan + delta * 129).clamp(0, 16383);
-      _omcCoordinator.adapter.applyRouterFeedback(
-        OmcHostPanFeedback(strip: strip, value14: nextPan),
+      // One step is one unit of the host's L100..R100 pan scale.
+      final unit = ((currentPan - 8192) * 100 / 8192).round() + delta;
+      final nextPan = (8192 + unit * 8192 / 100).round().clamp(0, 16383);
+      _omcCoordinator.adapter.applyLocalWrite(
+        OmcHostDomain.mixer,
+        strip,
+        1,
+        nextPan,
         nowMs: nowMs,
       );
       _omcCoordinator.dispatchAction(
@@ -1572,7 +1588,7 @@ class MidiService {
   void requestOmcDomainSnapshot(int scopeFlags) {
     if (_omcProtocol == null) return;
     _omcCoordinator.requestSnapshot(
-      reason: OmcHostSyncReason.bankChange,
+      reason: OmcHostSyncReason.domainLoad,
       scopeFlags: scopeFlags,
       nowMs: _stopwatch.elapsedMilliseconds,
     );
@@ -1593,6 +1609,39 @@ class MidiService {
     );
     _flushOmcOutputs();
     return ok;
+  }
+
+  /// Presses and releases a strip button. Returns `false` if unavailable.
+  bool tapSurfaceStripButton(int strip, SurfaceStripButton button) {
+    if (!sendSurfaceStripButton(strip, button, pressed: true)) return false;
+    sendSurfaceStripButton(strip, button, pressed: false);
+    return true;
+  }
+
+  /// Presses and releases an on/off parameter (e.g. EQ band or Send enable).
+  bool tapOmcParameterSwitch({
+    required OmcHostDomain domain,
+    required int slot,
+    required int paramIndex,
+  }) {
+    if (_omcProtocol == null) return false;
+    _flushOmcOutputs();
+    for (final value14 in const [16383, 0]) {
+      final accepted = _omcCoordinator.dispatchAction(
+        SurfaceParameterAction(
+          domain: domain,
+          slot: slot,
+          paramIndex: paramIndex,
+          value14: value14,
+          isFinal: true,
+          isSwitch: true,
+        ),
+        nowMs: _stopwatch.elapsedMilliseconds,
+      );
+      if (!accepted) return false;
+      _omcCoordinator.takeOutboundEvents().forEach(_omcEdgeSpacer.submit);
+    }
+    return true;
   }
 
   /// Acquires an owned gesture lease for an extended parameter (Quick Controls, EQ, Sends).
