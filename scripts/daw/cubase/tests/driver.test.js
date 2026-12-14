@@ -169,10 +169,37 @@ function createMockMidiremote() {
     bankChannels.push(makeChannel(fixture.strips[i] || null));
   }
   const masterChannel = makeChannel(fixture.master);
+  const trackQcs = Array.from({ length: 8 }, (_, i) => makeHostVal(i === 0 ? 0.5 : 0, i === 0 ? '50%' : ''));
+  const focusedQcs = Array.from({ length: 8 }, (_, i) => makeHostVal(i === 0 ? 0.25 : 0, i === 0 ? '25%' : ''));
+  const eqBands = [0, 1, 2, 3].map(() => ({
+    mOn: makeHostVal(1, 'On'),
+    mFreq: makeHostVal(0.4, '400 Hz'),
+    mGain: makeHostVal(0.5, '0.0 dB'),
+    mQ: makeHostVal(0.25, '1.20'),
+    mFilterType: makeHostVal(0, 'Bell'),
+  }));
+  const sendSlots = Array.from({ length: 8 }, () => ({
+    mLevel: makeHostVal(0.6, '-6.0 dB'),
+    mOn: makeHostVal(1, 'On'),
+    mPrePost: makeHostVal(0, 'Post'),
+    mPan: makeHostVal(0.5, 'C'),
+  }));
+  let selectedIdOverride = null;
   const selectedChannel = {
+    mOnTitleChange: null,
     getUniqueIDString() {
+      if (selectedIdOverride !== null) return selectedIdOverride;
       return bankChannels[0]._data ? bankChannels[0]._data.id : '';
     },
+    mQuickControls: { getByIndex(i) { return trackQcs[i]; } },
+    mChannelEQ: {
+      mBand1: eqBands[0],
+      mBand2: eqBands[1],
+      mBand3: eqBands[2],
+      mBand4: eqBands[3],
+      mBypass: makeHostVal(0, 'Off'),
+    },
+    mSends: { getByIndex(i) { return sendSlots[i]; } },
   };
 
   let bankCursor = 0;
@@ -227,6 +254,7 @@ function createMockMidiremote() {
           mNextTrack: { trigger() {} },
         },
       },
+      mFocusedQuickControls: { getByIndex(i) { return focusedQcs[i]; } },
       mTransport: {
         mValue: transportValues,
         mTimeDisplay: {
@@ -315,6 +343,12 @@ function createMockMidiremote() {
     page,
     bankChannels,
     masterChannel,
+    selectedChannel,
+    trackQcs,
+    focusedQcs,
+    eqBands,
+    sendSlots,
+    setSelectedIdOverride: (v) => { selectedIdOverride = v; },
     midiInHandlers,
     sentMidi,
     detectionRules,
@@ -392,10 +426,9 @@ function drainEnvelopes(mock) {
   mock.masterChannel.mValue.mPan.emit({}, fixture.master.pan, fixture.master.panDisplay);
 
   // 1. Verify detection rules exclude unrelated/generic USB endpoints.
-  assert.strictEqual(mock.detectionRules.length, 3);
-  assert.strictEqual(mock.detectionRules[0].inEq, 'OpenMIDIControl Surface');
+  assert.strictEqual(mock.detectionRules.length, 2);
+  assert.strictEqual(mock.detectionRules[0].inContains, 'OpenMIDIControl Surface');
   assert.strictEqual(mock.detectionRules[1].inContains, 'OpenMIDIControl-');
-  assert.strictEqual(mock.detectionRules[2].inEq, 'OpenMIDIControl Gate 0 (A)');
 
   const device = { id: 'dev-1' };
   const mapping = { id: 'map-1' };
@@ -439,7 +472,7 @@ function drainEnvelopes(mock) {
     }),
     marker
   );
-  for (let i = 0; i < 40; i++) mock.driver.mOnIdle(device);
+  for (let i = 0; i < 120; i++) mock.driver.mOnIdle(device);
   const snap = drainEnvelopes(mock).envelopes;
   assert.strictEqual(snap[0].type, Omc.MSG.SNAPSHOT_BEGIN);
   assert.strictEqual(snap[snap.length - 1].type, Omc.MSG.SNAPSHOT_END);
@@ -465,7 +498,7 @@ function drainEnvelopes(mock) {
   );
   mock.driver.mOnIdle(device); // Sends first 4 frames of rev 2.
   mock.bankChannels[0]._data = { ...mock.bankChannels[0]._data, id: 'tr-aud-99', title: 'Renamed Vox' };
-  for (let i = 0; i < 40; i++) mock.driver.mOnIdle(device);
+  for (let i = 0; i < 120; i++) mock.driver.mOnIdle(device);
   const restarted = drainEnvelopes(mock).envelopes;
   const begins = restarted.filter((e) => e.type === Omc.MSG.SNAPSHOT_BEGIN);
   assert(begins.length >= 2, 'Mid-snapshot track change should restart snapshot');
@@ -476,7 +509,7 @@ function drainEnvelopes(mock) {
   // Reset track 0 back to tr-aud-01 for touch tests.
   mock.bankChannels[0]._data = fixture.strips[0];
   mock.bankChannels[0].mOnTitleChange(device, mapping, 'Lead Vox');
-  for (let i = 0; i < 40; i++) mock.driver.mOnIdle(device);
+  for (let i = 0; i < 120; i++) mock.driver.mOnIdle(device);
   drainEnvelopes(mock);
 
   // 5. Gesture ownership, deferred bank shift on active touch, and remap veto
@@ -561,6 +594,65 @@ function drainEnvelopes(mock) {
   );
   mock.driver.mOnIdle(device);
   assert.strictEqual(mock.commandBindings[0].triggered, 1);
+  drainEnvelopes(mock);
+
+  // 7. Extended QC, EQ, Sends snapshot items, 14-bit CC writes, and selected-track remap veto.
+  mock.trackQcs[0].mOnTitleChange(device, {}, 'QC', 'Drive');
+  mock.eqBands[0].mFreq.mOnTitleChange(device, {}, 'Band 1 Freq', 'Freq');
+  mock.sendSlots[0].mLevel.mOnTitleChange(device, {}, 'Hall Verb', 'Level');
+
+  marker = mock.sendControlEnvelope(
+    device,
+    Omc.encodeEnvelope({
+      type: Omc.MSG.SNAPSHOT_REQUEST,
+      sessionId,
+      sequence: 15,
+      payload: { scopeFlags: 0xFF, reason: 1 },
+    }),
+    marker
+  );
+  for (let i = 0; i < 120; i++) mock.driver.mOnIdle(device);
+  const extSnap = drainEnvelopes(mock).envelopes;
+  const paramStates = extSnap.filter((e) => e.type === Omc.MSG.PARAMETER_STATE).map((e) => e.payload);
+  assert(paramStates.some((p) => p.domain === 1 && p.slot === 0 && p.paramIndex === 0 && p.label === 'Drive'));
+  assert(paramStates.some((p) => p.domain === 1 && p.slot === 1 && p.paramIndex === 0));
+  assert(paramStates.some((p) => p.domain === 2 && p.slot === 0 && p.paramIndex === 1 && p.display === '400 Hz'));
+  assert(paramStates.some((p) => p.domain === 3 && p.slot === 0 && p.paramIndex === 0 && p.label === 'Hall Verb'));
+
+  // Focused QC slot 1 param 0 uses Ch 11 (idx 10) MSB 24 / LSB 56.
+  mock.midiInHandlers['cc:10:24'].mOnProcessValueChange(device, 1.0);
+  mock.midiInHandlers['cc:10:56'].mOnProcessValueChange(device, 1.0);
+  assert(Math.abs(mock.focusedQcs[0].process() - 1.0) < 0.001, 'Focused QC CC write failed');
+
+  // EQ Band 2 Gain (slot 1, param 2 -> cc 7 / 39) uses Ch 12 (idx 11).
+  mock.midiInHandlers['cc:11:7'].mOnProcessValueChange(device, 0.5);
+  mock.midiInHandlers['cc:11:39'].mOnProcessValueChange(device, 0);
+  assert(Math.abs(mock.eqBands[1].mGain.process() - (64 << 7) / 16383) < 0.01, 'EQ CC write failed');
+
+  // Send 3 PrePost (slot 2, param 2 -> cc 10 / 42) uses Ch 13 (idx 12).
+  mock.midiInHandlers['cc:12:10'].mOnProcessValueChange(device, 1.0);
+  mock.midiInHandlers['cc:12:42'].mOnProcessValueChange(device, 1.0);
+  assert.strictEqual(mock.sendSlots[2].mPrePost.process(), 1, 'Send Pre/Post toggle CC write failed');
+
+  // Held gesture on EQ checks selected track ID and vetoes on selection change.
+  const armedTrackId = mock.selectedChannel.getUniqueIDString();
+  marker = mock.sendControlEnvelope(
+    device,
+    Omc.encodeEnvelope({
+      type: Omc.MSG.GESTURE_BEGIN,
+      sessionId,
+      sequence: 16,
+      payload: { domain: 2, slot: 0, paramIndex: 1, targetId: armedTrackId },
+    }),
+    marker
+  );
+  mock.driver.mOnIdle(device);
+  assert(drainEnvelopes(mock).envelopes.some((e) => e.type === Omc.MSG.ACK));
+
+  mock.setSelectedIdOverride('other-selected-track');
+  mock.midiInHandlers['cc:11:1'].mOnProcessValueChange(device, 1.0);
+  mock.midiInHandlers['cc:11:33'].mOnProcessValueChange(device, 1.0);
+  assert(Math.abs(mock.eqBands[0].mFreq.process() - 0.4) < 0.01, 'Selected-track switch must veto held EQ write');
 
   console.log('PASS: Cubase ES5 production driver verification passed');
 }());
