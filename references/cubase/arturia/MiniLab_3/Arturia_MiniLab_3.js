@@ -20,8 +20,8 @@ var midiOutput = deviceDriver.mPorts.makeMidiOutput()
 // Define all possible namings the devices MIDI ports could have
 // WINDOWSOS and MACOS handle port name differently
 deviceDriver.makeDetectionUnit().detectPortPair(midiInput,midiOutput)
-    //.expectInputNameEquals('Minilab3 MIDI')
-    //.expectOutputNameEquals('Minilab3 MIDI')
+    .expectInputNameContains('Minilab3')
+    .expectOutputNameContains('Minilab3')
     .expectSysexIdentityResponse('00206B','0200','0404')
 
 

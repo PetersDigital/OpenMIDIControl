@@ -107,6 +107,8 @@ Copy-Item -Path scripts/.env.example.ps1 -Destination scripts/.env.ps1
 
 ### Analyze & Test
 
+> **Windows Sandbox Note:** Run `flutter`, `dart`, and `.\gradlew.bat` commands with `BypassSandbox: true` (they access SDKs and caches outside the workspace and fail with `Access is denied` in the sandbox). Scope formatting to `dart --suppress-analytics format app/lib app/test app/tool` (never `dart format app` or `dart format .`).
+
 ```powershell
 # Inside app/
 flutter analyze --fatal-infos
