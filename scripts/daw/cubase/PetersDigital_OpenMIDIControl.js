@@ -13,16 +13,30 @@ var DRIVER_VERSION = '0.7.0';
 var ADAPTER_NAME = 'OpenMIDIControl Cubase';
 
 var METER_CHANNEL = 13;
+var SEND_CHANNEL = 12;
+var EQ_CHANNEL = 11;
+var QC_CHANNEL = 10;
 var TRANSPORT_CHANNEL = 9;
 var MASTER_CHANNEL = 8;
 var STRIP_COUNT = 8;
 var TOTAL_SLOTS = 9;
+var QC_COUNT = 8;
+var EQ_BAND_COUNT = 4;
+var EQ_BYPASS_SLOT = 4;
+var SEND_COUNT = 8;
 var PAN_MSB_CC = 10;
 var PAN_LSB_CC = 42;
 var METER_MIN_INTERVAL_MS = 33; // ~30 Hz cap
 var GESTURE_LEASE_MS = 30000;
-var SNAPSHOT_ITEM_COUNT = 11; // 9 strips + bank + transport
-var MAX_FRAMES_PER_IDLE = 8;
+var BASE_SNAPSHOT_ITEM_COUNT = 11; // 9 strips + bank + transport
+var MAX_FRAMES_PER_IDLE = 4;
+
+var PARAM_AVAIL = {
+    UNKNOWN: 0,
+    UNAVAILABLE: 1,
+    DISABLED: 2,
+    AVAILABLE: 3
+};
 
 var DOMAIN = {
     MIXER: 0,
@@ -109,10 +123,16 @@ var output = driver.mPorts.makeMidiOutput('OMC-HP output');
 
 function registerDetectionRules() {
     var detection = driver.makeDetectionUnit();
-    // Explicit named bidirectional endpoint rules only (never match generic USB MIDI).
-    var exactSurface = detection.detectPortPair(input, output);
-    exactSurface.expectInputNameEquals('OpenMIDIControl Surface');
-    exactSurface.expectOutputNameEquals('OpenMIDIControl Surface');
+    // Explicit named bidirectional endpoint rules only (never match generic USB MIDI or Gate 0 loopback).
+    var numberedSurface = detection.detectPortPair(input, output);
+    if (typeof numberedSurface.expectInputNameContains === 'function' &&
+        typeof numberedSurface.expectOutputNameContains === 'function') {
+        numberedSurface.expectInputNameContains('OpenMIDIControl Surface');
+        numberedSurface.expectOutputNameContains('OpenMIDIControl Surface');
+    } else {
+        numberedSurface.expectInputNameEquals('OpenMIDIControl Surface');
+        numberedSurface.expectOutputNameEquals('OpenMIDIControl Surface');
+    }
 
     var prefixedSurface = detection.detectPortPair(input, output);
     if (typeof prefixedSurface.expectInputNameContains === 'function' &&
@@ -120,10 +140,6 @@ function registerDetectionRules() {
         prefixedSurface.expectInputNameContains('OpenMIDIControl-');
         prefixedSurface.expectOutputNameContains('OpenMIDIControl-');
     }
-
-    var benchLoopback = detection.detectPortPair(input, output);
-    benchLoopback.expectInputNameEquals('OpenMIDIControl Gate 0 (A)');
-    benchLoopback.expectOutputNameEquals('OpenMIDIControl Gate 0 (A)');
 }
 registerDetectionRules();
 
@@ -150,6 +166,8 @@ var selectedHostChannel = host.mTrackSelection ? host.mTrackSelection.mMixerChan
 var timeDisplay = host.mTransport ? host.mTransport.mTimeDisplay : null;
 
 var slots = [];
+var extParamDefs = [];
+var extParamDefsByKey = {};
 var sessions = [];
 var nextSessionId = 1;
 
@@ -227,7 +245,11 @@ function createEmptyCacheSlot(slotIndex) {
         instrument: false,
         meter7: 0,
         dirtyMeter: false,
-        dirtyClip: false
+        dirtyClip: false,
+        dirtyVolumeDelta: false,
+        dirtyPanDelta: false,
+        lastVolumeMoveMs: 0,
+        lastPanMoveMs: 0
     };
 }
 
@@ -252,9 +274,15 @@ function makeDeviceState(device) {
         revision: 0,
         lastMeterTxMs: 0,
         slots: slotCaches,
+        extParams: {},
+        extMsb: { 10: {}, 11: {}, 12: {} },
         panMsb: [null, null, null, null, null, null, null, null, null],
         heldTouches: {},
+        remoteWriteGuardUntilMs: {},
         pendingBankAction: null,
+        pendingSnapshotDelayIdles: 0,
+        pendingSnapshotScopeFlags: 0xFF,
+        lastExtSnapshotTrackId: '',
         activeSnapshot: null,
         bank: {
             bankOffset: 0,
@@ -414,12 +442,16 @@ function buildStripDescriptor(channel, key, isMaster) {
                 var cache = state.slots[slotIndex];
                 if (field === 'volume') {
                     cache.volume14 = normalizeTo14(normalized);
-                    if (state.hostSession.sessionId() !== 0 && !isTouchActive(state, DOMAIN.MIXER, slotIndex, 0)) {
+                    cache.lastVolumeMoveMs = nowMs();
+                    if (state.hostSession.sessionId() !== 0 &&
+                        !isEchoGuarded(state, DOMAIN.MIXER, slotIndex, 0, nowMs())) {
                         sendPitchBend(device, slotIndex, cache.volume14);
                     }
                 } else if (field === 'pan') {
                     cache.pan14 = normalizeTo14(normalized);
-                    if (state.hostSession.sessionId() !== 0 && !isTouchActive(state, DOMAIN.MIXER, slotIndex, 1)) {
+                    cache.lastPanMoveMs = nowMs();
+                    if (state.hostSession.sessionId() !== 0 &&
+                        !isEchoGuarded(state, DOMAIN.MIXER, slotIndex, 1, nowMs())) {
                         sendCc(device, slotIndex, PAN_MSB_CC, (cache.pan14 >>> 7) & 0x7F);
                         sendCc(device, slotIndex, PAN_LSB_CC, cache.pan14 & 0x7F);
                     }
@@ -455,15 +487,15 @@ function buildStripDescriptor(channel, key, isMaster) {
                 if (field === 'volume') {
                     cache.volumeDisplay = text || '';
                     if (state.hostSession.sessionId() !== 0 && !state.activeSnapshot &&
-                        !isTouchActive(state, DOMAIN.MIXER, slotIndex, 0)) {
-                        emitStripFieldDelta(state, slotIndex, 0, 3, cache.volume14, cache.volumeDisplay);
+                        !isEchoGuarded(state, DOMAIN.MIXER, slotIndex, 0, nowMs())) {
+                        cache.dirtyVolumeDelta = true;
                     }
                 } else if (field === 'pan') {
                     // Preserve host's actual 'Off'/'C'/pan strings verbatim without fabricating values.
                     cache.panDisplay = text == null ? '' : String(text);
                     if (state.hostSession.sessionId() !== 0 && !state.activeSnapshot &&
-                        !isTouchActive(state, DOMAIN.MIXER, slotIndex, 1)) {
-                        emitStripFieldDelta(state, slotIndex, 1, 3, cache.pan14, cache.panDisplay);
+                        !isEchoGuarded(state, DOMAIN.MIXER, slotIndex, 1, nowMs())) {
+                        cache.dirtyPanDelta = true;
                     }
                 }
             };
@@ -495,6 +527,194 @@ for (var sIdx = 0; sIdx < STRIP_COUNT; sIdx++) {
     slots.push(buildStripDescriptor(bankZone.makeMixerBankChannel(), String(sIdx), false));
 }
 slots.push(buildStripDescriptor(masterZone.makeMixerBankChannel(), 'master', true));
+
+function extParamKey(domain, slot, paramIndex) {
+    return domain + ':' + slot + ':' + paramIndex;
+}
+
+function getOrCreateExtParamCache(state, def) {
+    var cached = state.extParams[def.key];
+    if (!cached) {
+        cached = {
+            domain: def.domain,
+            slot: def.slot,
+            paramIndex: def.paramIndex,
+            availability: PARAM_AVAIL.AVAILABLE,
+            value14: 0,
+            label: def.defaultLabel,
+            display: '',
+            units: '',
+            isToggle: !!def.isToggle,
+            dirtyDelta: false,
+            dirtyLabel: false,
+            lastMoveMs: 0
+        };
+        state.extParams[def.key] = cached;
+    }
+    return cached;
+}
+
+function registerExtendedParam(domain, slot, paramIndex, hostVal, options) {
+    if (!hostVal) return;
+    var opts = options || {};
+    var key = extParamKey(domain, slot, paramIndex);
+    var defaultLabel = opts.defaultLabel || '';
+    var sv = driver.mSurface.makeCustomValueVariable(
+        'OMC Ext ' + domain + ' ' + slot + ' ' + paramIndex
+    );
+    var binding = page.makeValueBinding(sv, hostVal);
+    if (opts.isToggle && binding && typeof binding.setTypeToggle === 'function') {
+        binding.setTypeToggle();
+    }
+    var def = {
+        key: key,
+        domain: domain,
+        slot: slot,
+        paramIndex: paramIndex,
+        defaultLabel: defaultLabel,
+        isFocusedQc: !!opts.isFocusedQc,
+        isToggle: !!opts.isToggle,
+        surface: sv,
+        hostVal: hostVal
+    };
+    extParamDefs.push(def);
+    extParamDefsByKey[key] = def;
+
+    hostVal.mOnTitleChange = function (device, mapping, objectTitle, valueTitle) {
+        var state = getState(device);
+        var cache = getOrCreateExtParamCache(state, def);
+        var title = opts.preferObjectTitle
+            ? (objectTitle ? String(objectTitle) : (valueTitle ? String(valueTitle) : ''))
+            : (valueTitle ? String(valueTitle) : (objectTitle ? String(objectTitle) : ''));
+        if (!title && defaultLabel) {
+            title = defaultLabel;
+        }
+        if (cache.label !== title) {
+            cache.label = title;
+            if (state.hostSession.sessionId() !== 0 && !state.activeSnapshot &&
+                (def.isToggle || !isEchoGuarded(state, domain, slot, paramIndex, nowMs()))) {
+                cache.dirtyLabel = true;
+                cache.dirtyDelta = true;
+                cache.lastMoveMs = 0;
+            }
+        }
+    };
+
+    hostVal.mOnProcessValueChange = function (device, mapping, normalized) {
+        var state = getState(device);
+        var cache = getOrCreateExtParamCache(state, def);
+        var nextVal14 = normalizeTo14(normalized);
+        var prevBool = cache.value14 >= 8192;
+        var nextBool = nextVal14 >= 8192;
+        cache.value14 = nextVal14;
+        if (def.isToggle) {
+            if (state.hostSession.sessionId() !== 0 && !state.activeSnapshot && prevBool !== nextBool) {
+                cache.dirtyDelta = true;
+                cache.lastMoveMs = 0;
+            }
+            return;
+        }
+        cache.lastMoveMs = nowMs();
+        if (state.hostSession.sessionId() !== 0 && !state.activeSnapshot &&
+            !isEchoGuarded(state, domain, slot, paramIndex, nowMs())) {
+            cache.dirtyDelta = true;
+        }
+    };
+
+    hostVal.mOnDisplayValueChange = function (device, mapping, text, units) {
+        var state = getState(device);
+        var cache = getOrCreateExtParamCache(state, def);
+        cache.display = text == null ? '' : String(text);
+        if (units != null) {
+            cache.units = String(units);
+        }
+        if (def.isToggle) return;
+        cache.lastMoveMs = nowMs();
+        if (state.hostSession.sessionId() !== 0 && !state.activeSnapshot &&
+            !isEchoGuarded(state, domain, slot, paramIndex, nowMs())) {
+            cache.dirtyDelta = true;
+        }
+    };
+}
+
+function bindExtendedHostDomains() {
+    var i;
+    if (selectedHostChannel && selectedHostChannel.mQuickControls &&
+        typeof selectedHostChannel.mQuickControls.getByIndex === 'function') {
+        for (i = 0; i < QC_COUNT; i++) {
+            registerExtendedParam(
+                DOMAIN.QUICK_CONTROL,
+                0,
+                i,
+                selectedHostChannel.mQuickControls.getByIndex(i),
+                { defaultLabel: 'QC ' + (i + 1) }
+            );
+        }
+    }
+    if (host.mFocusedQuickControls &&
+        typeof host.mFocusedQuickControls.getByIndex === 'function') {
+        for (i = 0; i < QC_COUNT; i++) {
+            registerExtendedParam(
+                DOMAIN.QUICK_CONTROL,
+                1,
+                i,
+                host.mFocusedQuickControls.getByIndex(i),
+                { defaultLabel: 'Focused ' + (i + 1), isFocusedQc: true }
+            );
+        }
+    }
+    if (selectedHostChannel && selectedHostChannel.mChannelEQ) {
+        var eq = selectedHostChannel.mChannelEQ;
+        var eqBands = [eq.mBand1, eq.mBand2, eq.mBand3, eq.mBand4];
+        for (var b = 0; b < EQ_BAND_COUNT; b++) {
+            var band = eqBands[b];
+            if (!band) continue;
+            registerExtendedParam(DOMAIN.EQ, b, 0, band.mOn, { defaultLabel: 'Band ' + (b + 1), isToggle: true });
+            registerExtendedParam(DOMAIN.EQ, b, 1, band.mFreq, { defaultLabel: 'Freq' });
+            registerExtendedParam(DOMAIN.EQ, b, 2, band.mGain, { defaultLabel: 'Gain' });
+            registerExtendedParam(DOMAIN.EQ, b, 3, band.mQ, { defaultLabel: 'Q' });
+            if (band.mFilterType) {
+                registerExtendedParam(DOMAIN.EQ, b, 4, band.mFilterType, { defaultLabel: 'Type' });
+            }
+        }
+        if (eq.mBypass) {
+            registerExtendedParam(DOMAIN.EQ, EQ_BYPASS_SLOT, 0, eq.mBypass, { defaultLabel: 'EQ Bypass', isToggle: true });
+        }
+    }
+    if (selectedHostChannel && selectedHostChannel.mSends &&
+        typeof selectedHostChannel.mSends.getByIndex === 'function') {
+        for (var s = 0; s < SEND_COUNT; s++) {
+            var sendSlot = selectedHostChannel.mSends.getByIndex(s);
+            if (!sendSlot) continue;
+            registerExtendedParam(DOMAIN.SEND, s, 0, sendSlot.mLevel, {
+                defaultLabel: 'Send ' + (s + 1),
+                preferObjectTitle: true
+            });
+            if (sendSlot.mOn) {
+                registerExtendedParam(DOMAIN.SEND, s, 1, sendSlot.mOn, { defaultLabel: 'On', isToggle: true });
+            }
+            if (sendSlot.mPrePost) {
+                registerExtendedParam(DOMAIN.SEND, s, 2, sendSlot.mPrePost, { defaultLabel: 'Pre/Post', isToggle: true });
+            }
+            if (sendSlot.mPan) {
+                registerExtendedParam(DOMAIN.SEND, s, 3, sendSlot.mPan, { defaultLabel: 'Pan' });
+            }
+        }
+    }
+    if (selectedHostChannel) {
+        selectedHostChannel.mOnTitleChange = function (device, mapping, title) {
+            var state = getState(device);
+            var prevSelected = state.bank.selectedTrackId;
+            updateBankState(state, mapping);
+            if (state.hostSession.sessionId() !== 0 &&
+                state.bank.selectedTrackId !== prevSelected) {
+                refreshExtendedParameters(state, mapping, true);
+                state.lastExtSnapshotTrackId = state.bank.selectedTrackId;
+            }
+        };
+    }
+}
+bindExtendedHostDomains();
 
 // Action triggers for banking and commands bound via MIDI Remote actions/commands.
 var actionSurfaces = {};
@@ -588,6 +808,49 @@ function readTrackId(slotIndex, mapping) {
     var desc = slots[slotIndex];
     var id = safeCall(desc.channel, 'getUniqueIDString', [mapping]);
     return id ? String(id) : '';
+}
+
+function readSelectedTrackId(mapping) {
+    if (!mapping || !selectedHostChannel) return '';
+    var id = safeCall(selectedHostChannel, 'getUniqueIDString', [mapping]);
+    return id ? String(id) : '';
+}
+
+function readTargetId(domain, slot, mapping) {
+    if (domain === DOMAIN.MIXER) return readTrackId(slot, mapping);
+    return readSelectedTrackId(mapping);
+}
+
+function refreshExtendedParameters(state, mapping, emitChanged) {
+    if (!mapping) return;
+    var hasSelected = readSelectedTrackId(mapping).length > 0;
+    for (var i = 0; i < extParamDefs.length; i++) {
+        var def = extParamDefs[i];
+        var cache = getOrCreateExtParamCache(state, def);
+        var prevAvail = cache.availability;
+        var prevVal = cache.value14;
+        var prevDisp = cache.display;
+        var pVal = safeCall(def.surface, 'getProcessValue', [state.device]);
+        if (typeof pVal === 'number') {
+            cache.value14 = normalizeTo14(pVal);
+        }
+        var dVal = safeCall(def.surface, 'getDisplayValue', [state.device]);
+        if (dVal != null) {
+            cache.display = String(dVal);
+        }
+        cache.availability = (hasSelected || def.isFocusedQc)
+            ? PARAM_AVAIL.AVAILABLE
+            : PARAM_AVAIL.UNAVAILABLE;
+        if (emitChanged && state.hostSession.sessionId() !== 0 && !state.activeSnapshot) {
+            if (cache.availability !== prevAvail ||
+                cache.value14 !== prevVal ||
+                cache.display !== prevDisp) {
+                if (cache.availability !== prevAvail) cache.dirtyLabel = true;
+                cache.dirtyDelta = true;
+                cache.lastMoveMs = 0;
+            }
+        }
+    }
 }
 
 function refreshSlotMetadata(state, mapping, slotIndex) {
@@ -706,6 +969,13 @@ function isTouchActive(state, domain, slot, paramIndex) {
     return !!state.heldTouches[touchKey(domain, slot, paramIndex)];
 }
 
+function isEchoGuarded(state, domain, slot, paramIndex, tNow) {
+    var key = touchKey(domain, slot, paramIndex);
+    if (state.heldTouches[key]) return true;
+    var guardUntil = state.remoteWriteGuardUntilMs[key] || 0;
+    return guardUntil > tNow;
+}
+
 function sendNack(state, envelope, errorCode, detail) {
     sendEnvelope(state, Omc.CONTROL_CHANNEL, Omc.MSG.NACK, {
         nackedSequence: envelope.sequence,
@@ -715,9 +985,48 @@ function sendNack(state, envelope, errorCode, detail) {
     });
 }
 
+function emitExtendedParameterDelta(state, cache, includeLabel) {
+    if (state.hostSession.sessionId() === 0 || state.activeSnapshot) return;
+    var rev = ++state.revision;
+    if (includeLabel) {
+        sendEnvelope(state, Omc.METADATA_CHANNEL, Omc.MSG.PARAMETER_STATE, {
+            revision: rev,
+            domain: cache.domain,
+            slot: cache.slot,
+            paramIndex: cache.paramIndex,
+            availability: cache.availability,
+            value14: cache.value14,
+            label: cache.label || '',
+            display: cache.display || '',
+            units: cache.units || ''
+        });
+        return;
+    }
+    var packedSlot = ((cache.domain & 0x0F) << 4) | (cache.slot & 0x0F);
+    sendEnvelope(state, Omc.METADATA_CHANNEL, Omc.MSG.DELTA, {
+        revision: rev,
+        kind: 1,
+        slot: packedSlot,
+        fieldOrParam: cache.paramIndex,
+        availability: cache.availability,
+        value14: cache.value14,
+        text: cache.display || '',
+        units: cache.units || ''
+    });
+}
+
+function scopeIncludesDomain(scopeFlags, domain) {
+    if (domain === DOMAIN.QUICK_CONTROL) return (scopeFlags & 0x04) !== 0;
+    if (domain === DOMAIN.EQ) return (scopeFlags & 0x08) !== 0;
+    if (domain === DOMAIN.SEND) return (scopeFlags & 0x10) !== 0;
+    return false;
+}
+
 function enqueueSnapshot(state, scopeFlags) {
     if (!state.mapping || state.hostSession.sessionId() === 0) return;
+    var flags = scopeFlags == null ? 0xFF : scopeFlags;
     state.txMetadataQueue = [];
+    state.pendingSnapshotDelayIdles = 0;
     var rev = ++state.revision;
     var capturedIds = [];
     var i;
@@ -726,12 +1035,17 @@ function enqueueSnapshot(state, scopeFlags) {
         capturedIds.push(state.slots[i].trackId);
     }
     updateBankState(state, state.mapping);
+    if ((flags & 0x1C) !== 0) {
+        refreshExtendedParameters(state, state.mapping, false);
+        state.lastExtSnapshotTrackId = state.bank.selectedTrackId;
+    }
     state.dirtyBank = false;
     state.dirtyTransport = false;
 
     state.activeSnapshot = {
         revision: rev,
         trackIds: capturedIds,
+        selectedTrackId: state.bank.selectedTrackId,
         scopeFlags: scopeFlags || 0xFF
     };
 
@@ -742,6 +1056,8 @@ function enqueueSnapshot(state, scopeFlags) {
     });
 
     for (i = 0; i < TOTAL_SLOTS; i++) {
+        state.slots[i].dirtyVolumeDelta = false;
+        state.slots[i].dirtyPanDelta = false;
         var c = state.slots[i];
         var mask = slots[i].availabilityMask;
         var isPresent = c.trackId.length > 0;
@@ -763,6 +1079,31 @@ function enqueueSnapshot(state, scopeFlags) {
         });
     }
 
+    var itemCount = BASE_SNAPSHOT_ITEM_COUNT;
+    for (i = 0; i < extParamDefs.length; i++) {
+        if (!scopeIncludesDomain(flags, extParamDefs[i].domain)) continue;
+        var pCache = getOrCreateExtParamCache(state, extParamDefs[i]);
+        pCache.dirtyDelta = false;
+        pCache.dirtyLabel = false;
+        // Skip empty unassigned Send slots to keep snapshots responsive over 4-frame/idle pacing.
+        if (pCache.domain === DOMAIN.SEND && !pCache.label && !pCache.display &&
+            !pCache.units && pCache.value14 === 0) {
+            continue;
+        }
+        sendEnvelope(state, Omc.METADATA_CHANNEL, Omc.MSG.PARAMETER_STATE, {
+            revision: rev,
+            domain: pCache.domain,
+            slot: pCache.slot,
+            paramIndex: pCache.paramIndex,
+            availability: pCache.availability,
+            value14: pCache.value14,
+            label: pCache.label || '',
+            display: pCache.display || '',
+            units: pCache.units || ''
+        });
+        itemCount++;
+    }
+
     sendEnvelope(state, Omc.METADATA_CHANNEL, Omc.MSG.BANK_STATE, {
         revision: rev,
         bankOffset: state.bank.bankOffset,
@@ -782,8 +1123,10 @@ function enqueueSnapshot(state, scopeFlags) {
 
     sendEnvelope(state, Omc.METADATA_CHANNEL, Omc.MSG.SNAPSHOT_END, {
         revision: rev,
-        itemCount: SNAPSHOT_ITEM_COUNT
+        itemCount: itemCount
     });
+    state._snapStartMs = nowMs();
+    console.log('[OMC-DBG] SNAPSHOT start rev=' + rev + ' items=' + itemCount + ' frames=' + state.txMetadataQueue.length);
 }
 
 function emitBankOrRestartSnapshot(state) {
@@ -793,18 +1136,20 @@ function emitBankOrRestartSnapshot(state) {
         return;
     }
     if (hasAnyActiveTouch(state)) {
-        // Verify active held tracks did not remap; mark suspended if changed.
+        // Verify active held targets did not remap; mark suspended if changed.
         var keys = Object.keys(state.heldTouches);
         for (var i = 0; i < keys.length; i++) {
             var h = state.heldTouches[keys[i]];
-            var currentId = readTrackId(h.slot, state.mapping);
+            var currentId = readTargetId(h.domain, h.slot, state.mapping);
             if (currentId !== h.targetId) {
                 h.suspended = true;
             }
         }
         return;
     }
-    enqueueSnapshot(state, 0xFF);
+    state.pendingSnapshotScopeFlags =
+        readSelectedTrackId(state.mapping) === state.lastExtSnapshotTrackId ? 0x03 : 0xFF;
+    state.pendingSnapshotDelayIdles = 2;
 }
 
 function emitStripFieldDelta(state, slot, fieldOrParam, availability, value14, text) {
@@ -839,10 +1184,10 @@ function canPerformCommand(binding) {
 }
 
 function applyContinuousWrite(state, domain, slot, paramIndex, value14) {
-    if (!state.mapping || slot < 0 || slot >= TOTAL_SLOTS) return false;
+    if (!state.mapping) return false;
     var key = touchKey(domain, slot, paramIndex);
     var held = state.heldTouches[key];
-    var currentId = readTrackId(slot, state.mapping);
+    var currentId = readTargetId(domain, slot, state.mapping);
     if (!currentId) return false;
     if (held) {
         if (held.suspended || held.targetId !== currentId) {
@@ -851,12 +1196,34 @@ function applyContinuousWrite(state, domain, slot, paramIndex, value14) {
         }
         held.lastTouchMs = nowMs();
     }
-    var desc = slots[slot];
-    var fieldName = paramIndex === 0 ? 'volume' : (paramIndex === 1 ? 'pan' : null);
-    if (!fieldName) return false;
-    var sv = desc.surfaces[fieldName];
-    if (!sv || typeof sv.setProcessValue !== 'function') return false;
-    sv.setProcessValue(state.device, clamp14(value14) / 16383);
+    if (domain === DOMAIN.MIXER) {
+        if (slot < 0 || slot >= TOTAL_SLOTS) return false;
+        var desc = slots[slot];
+        var fieldName = paramIndex === 0 ? 'volume' : (paramIndex === 1 ? 'pan' : null);
+        if (!fieldName) return false;
+        var sv = desc.surfaces[fieldName];
+        if (!sv || typeof sv.setProcessValue !== 'function') return false;
+        state.remoteWriteGuardUntilMs[key] = nowMs() + 350;
+        if (paramIndex === 0) state.slots[slot].dirtyVolumeDelta = false;
+        else state.slots[slot].dirtyPanDelta = false;
+        sv.setProcessValue(state.device, clamp14(value14) / 16383);
+        return true;
+    }
+    var extDef = extParamDefsByKey[extParamKey(domain, slot, paramIndex)];
+    if (!extDef || !extDef.surface || typeof extDef.surface.setProcessValue !== 'function') {
+        return false;
+    }
+    if (!extDef.isToggle) {
+        state.remoteWriteGuardUntilMs[key] = nowMs() + 350;
+        var extCached = state.extParams[extDef.key];
+        if (extCached) {
+            extCached.dirtyDelta = false;
+            extCached.dirtyLabel = false;
+        }
+    }
+    var val14 = clamp14(value14);
+    var normVal = extDef.isToggle ? (val14 >= 8192 ? 1 : 0) : (val14 / 16383);
+    extDef.surface.setProcessValue(state.device, normVal);
     return true;
 }
 
@@ -915,9 +1282,12 @@ function handleInboundEnvelope(state, channel, envelope) {
             state.txControlQueue = [];
             state.txMetadataQueue = [];
             state.heldTouches = {};
+            state.remoteWriteGuardUntilMs = {};
             state.pendingBankAction = null;
+            state.pendingSnapshotDelayIdles = 0;
             state.activeSnapshot = null;
         }
+        console.log('[OMC-DBG] HELLO accepted=' + resHello.accepted + ' sid=' + state.hostSession.sessionId());
         if (resHello.replyBytes) {
             queueEnvelope(state, Omc.CONTROL_CHANNEL, resHello.replyBytes);
         }
@@ -925,14 +1295,19 @@ function handleInboundEnvelope(state, channel, envelope) {
     }
 
     if (sessionId === 0 || envelope.sessionId !== sessionId) {
+        console.log('[OMC-DBG] DROP stale env type=' + envelope.type + ' envSid=' + envelope.sessionId + ' curSid=' + sessionId);
         return;
     }
+
+    console.log('[OMC-DBG] RX sid=' + sessionId + ' type=' + envelope.type);
 
     if (envelope.type === Omc.MSG.GOODBYE) {
         state.txControlQueue = [];
         state.txMetadataQueue = [];
         state.heldTouches = {};
+        state.remoteWriteGuardUntilMs = {};
         state.pendingBankAction = null;
+        state.pendingSnapshotDelayIdles = 0;
         state.activeSnapshot = null;
         return;
     }
@@ -953,7 +1328,7 @@ function handleInboundEnvelope(state, channel, envelope) {
     var res = state.hostSession.handleEnvelope(envelope, nextSessionId);
 
     if (envelope.type === Omc.MSG.GESTURE_BEGIN && res.accepted && !res.duplicate) {
-        var currentTrackId = readTrackId(payload.slot, state.mapping);
+        var currentTrackId = readTargetId(payload.domain, payload.slot, state.mapping);
         if (!currentTrackId || currentTrackId !== payload.targetId) {
             sendNack(state, envelope, Omc.ERR.REMAPPED_TARGET, 'Target track changed');
             return;
@@ -975,8 +1350,9 @@ function handleInboundEnvelope(state, channel, envelope) {
         var endKey = touchKey(payload.domain, payload.slot, payload.paramIndex);
         var heldEntry = state.heldTouches[endKey];
         delete state.heldTouches[endKey];
+        state.remoteWriteGuardUntilMs[endKey] = nowMs() + 250;
         if (heldEntry && !heldEntry.suspended && !payload.cancelled) {
-            var verifiedId = readTrackId(payload.slot, state.mapping);
+            var verifiedId = readTargetId(payload.domain, payload.slot, state.mapping);
             if (verifiedId === heldEntry.targetId) {
                 applyContinuousWrite(
                     state,
@@ -998,7 +1374,11 @@ function handleInboundEnvelope(state, channel, envelope) {
 }
 
 function bindProtocolLane(channel) {
-    for (var cc = 102; cc <= 117; cc++) {
+    var ccOrder = [114];
+    var i;
+    for (i = 102; i <= 113; i++) ccOrder.push(i);
+    ccOrder.push(115, 116, 117);
+    for (i = 0; i < ccOrder.length; i++) {
         (function (controller) {
             var sv = driver.mSurface.makeCustomValueVariable(
                 'OMC-HP ch' + (channel + 1) + ' cc' + controller
@@ -1007,16 +1387,20 @@ function bindProtocolLane(channel) {
             sv.mOnProcessValueChange = function (device, normalized) {
                 var state = getState(device);
                 var rx = channel === Omc.CONTROL_CHANNEL ? state.controlRx : state.metadataRx;
-                var ev = rx.handleCc(controller, Math.round(normalized * 127));
+                var val7 = Math.round(normalized * 127);
+                var ev = rx.handleCc(controller, val7);
                 if (!ev) return;
-                if (ev.kind === 'link_ack' || ev.kind === 'link_nack') {
+                if (ev.kind === 'link_nack') {
+                    console.log('[OMC-DBG] link_nack ch=' + channel + ' cc=' + controller + ' v=' + val7 + ' err=' + (ev.error || ''));
+                    sendWord(device, ev.replyUmp);
+                } else if (ev.kind === 'link_ack') {
                     sendWord(device, ev.replyUmp);
                 } else if (ev.kind === 'envelope') {
                     sendWord(device, ev.ackUmp);
                     handleInboundEnvelope(state, channel, ev.envelope);
                 }
             };
-        }(cc));
+        }(ccOrder[i]));
     }
 }
 bindProtocolLane(Omc.CONTROL_CHANNEL);
@@ -1125,6 +1509,48 @@ bindTransportNote(TRANSPORT_ACTION.BANK_RIGHT, 'nextBank');
 bindTransportNote(TRANSPORT_ACTION.CHANNEL_LEFT, 'shiftLeft');
 bindTransportNote(TRANSPORT_ACTION.CHANNEL_RIGHT, 'shiftRight');
 
+function bindExtendedCcChannel(channel, domain, minMsbCc, maxMsbCc, decodeFn) {
+    for (var ccIdx = minMsbCc; ccIdx <= maxMsbCc; ccIdx++) {
+        (function (msbCc) {
+            var target = decodeFn(msbCc);
+            var msbIn = driver.mSurface.makeCustomValueVariable(
+                'OMC-HP ext msb ch' + channel + ' cc' + msbCc
+            );
+            msbIn.mMidiBinding.setInputPort(input).bindToControlChange(channel, msbCc);
+            msbIn.mOnProcessValueChange = function (device, normalized) {
+                var state = getState(device);
+                state.extMsb[channel][msbCc] = normalizeTo7(normalized);
+            };
+
+            var lsbCc = msbCc + 32;
+            var lsbIn = driver.mSurface.makeCustomValueVariable(
+                'OMC-HP ext lsb ch' + channel + ' cc' + lsbCc
+            );
+            lsbIn.mMidiBinding.setInputPort(input).bindToControlChange(channel, lsbCc);
+            lsbIn.mOnProcessValueChange = function (device, normalized) {
+                var state = getState(device);
+                if (state.hostSession.sessionId() === 0) return;
+                var msbVal = state.extMsb[channel][msbCc] == null ? 0 : state.extMsb[channel][msbCc];
+                var lsbVal = normalizeTo7(normalized);
+                var val14 = ((msbVal & 0x7F) << 7) | (lsbVal & 0x7F);
+                applyContinuousWrite(state, domain, target.slot, target.paramIndex, val14);
+            };
+        }(ccIdx));
+    }
+}
+
+bindExtendedCcChannel(QC_CHANNEL, DOMAIN.QUICK_CONTROL, 16, 31, function (cc) {
+    var rel = cc - 16;
+    return { slot: (rel >>> 3) & 1, paramIndex: rel & 7 };
+});
+bindExtendedCcChannel(EQ_CHANNEL, DOMAIN.EQ, 0, 20, function (cc) {
+    if (cc === 20) return { slot: EQ_BYPASS_SLOT, paramIndex: 0 };
+    return { slot: Math.floor(cc / 5), paramIndex: cc % 5 };
+});
+bindExtendedCcChannel(SEND_CHANNEL, DOMAIN.SEND, 0, 31, function (cc) {
+    return { slot: (cc >>> 2) & 7, paramIndex: cc & 3 };
+});
+
 driver.mOnActivate = function (device) {
     getState(device);
 };
@@ -1141,6 +1567,7 @@ page.mOnActivate = function (device, mapping) {
         refreshSlotMetadata(state, mapping, i);
     }
     updateBankState(state, mapping);
+    refreshExtendedParameters(state, mapping);
     if (state.hostSession.sessionId() !== 0) {
         enqueueSnapshot(state, 0xFF);
     }
@@ -1178,6 +1605,11 @@ driver.mOnIdle = function (device) {
     // Check if strip identities changed mid-snapshot; restart atomically if so.
     if (state.activeSnapshot && state.mapping) {
         var changed = state.dirtySnapshotRestart;
+        if (!changed) {
+            if (readSelectedTrackId(state.mapping) !== state.activeSnapshot.selectedTrackId) {
+                changed = true;
+            }
+        }
         if (!changed) {
             for (var s = 0; s < TOTAL_SLOTS; s++) {
                 if (readTrackId(s, state.mapping) !== state.activeSnapshot.trackIds[s]) {
@@ -1241,6 +1673,46 @@ driver.mOnIdle = function (device) {
         }
     }
 
+    if (state.pendingSnapshotDelayIdles > 0 && state.hostSession.sessionId() !== 0 && state.mapping) {
+        state.pendingSnapshotDelayIdles--;
+        if (state.pendingSnapshotDelayIdles === 0 && !state.activeSnapshot && !hasAnyActiveTouch(state)) {
+            enqueueSnapshot(state, state.pendingSnapshotScopeFlags);
+        }
+    }
+
+    // Drain coalesced continuous parameter/display deltas only after metadata bursts & sweeps settle.
+    if (state.hostSession.sessionId() !== 0 && !state.activeSnapshot &&
+        !state.txMetadataQueue.length && state.pendingSnapshotDelayIdles === 0) {
+        for (var ds = 0; ds < TOTAL_SLOTS; ds++) {
+            var dCache = state.slots[ds];
+            if (dCache.dirtyVolumeDelta &&
+                tNow - dCache.lastVolumeMoveMs >= 180 &&
+                !isEchoGuarded(state, DOMAIN.MIXER, ds, 0, tNow)) {
+                dCache.dirtyVolumeDelta = false;
+                emitStripFieldDelta(state, ds, 0, 3, dCache.volume14, dCache.volumeDisplay);
+            }
+            if (dCache.dirtyPanDelta &&
+                tNow - dCache.lastPanMoveMs >= 180 &&
+                !isEchoGuarded(state, DOMAIN.MIXER, ds, 1, tNow)) {
+                dCache.dirtyPanDelta = false;
+                emitStripFieldDelta(state, ds, 1, 3, dCache.pan14, dCache.panDisplay);
+            }
+        }
+        var extKeys = Object.keys(state.extParams);
+        for (var ek = 0; ek < extKeys.length; ek++) {
+            var ep = state.extParams[extKeys[ek]];
+            if (ep.dirtyDelta &&
+                (ep.isToggle ||
+                    (tNow - ep.lastMoveMs >= 180 &&
+                        !isEchoGuarded(state, ep.domain, ep.slot, ep.paramIndex, tNow)))) {
+                var incLabel = ep.dirtyLabel;
+                ep.dirtyDelta = false;
+                ep.dirtyLabel = false;
+                emitExtendedParameterDelta(state, ep, incLabel);
+            }
+        }
+    }
+
     // Drain metadata frames at bounded per-idle rate to protect real-time latency.
     var sentFrames = 0;
     while (state.txMetadataQueue.length && sentFrames < MAX_FRAMES_PER_IDLE) {
@@ -1251,6 +1723,7 @@ driver.mOnIdle = function (device) {
         sentFrames++;
     }
     if (!state.txMetadataQueue.length && state.activeSnapshot) {
+        console.log('[OMC-DBG] SNAPSHOT done rev=' + state.activeSnapshot.revision + ' ms=' + (nowMs() - (state._snapStartMs || nowMs())));
         state.activeSnapshot = null;
     }
 };
