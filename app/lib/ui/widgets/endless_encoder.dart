@@ -6,11 +6,16 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models/action_payload.dart';
+import '../../core/models/midi_route_bindings.dart';
 import '../../core/utils/control_value_formatter.dart';
 import '../midi_action_dispatcher.dart';
 import '../midi_service.dart';
 import '../midi_settings_state.dart'
-    show mcuRouteActiveProvider, mcuVPotRingProvider;
+    show
+        effectiveSurfaceProtocolProvider,
+        mcuRouteActiveProvider,
+        mcuVPotRingProvider,
+        sharedMixerStripProvider;
 import '../performance_ticker_mixin.dart';
 
 class EndlessEncoderWidget extends ConsumerStatefulWidget {
@@ -225,10 +230,26 @@ class _EndlessEncoderWidgetState extends ConsumerState<EndlessEncoderWidget>
   @override
   Widget build(BuildContext context) {
     final vPot = _vPot;
-    final vPotRing = vPot != null
+    final protocol = ref.watch(effectiveSurfaceProtocolProvider);
+    final isOmc = vPot != null && protocol == SurfaceProtocol.openHostProtocol;
+    final sharedPan = isOmc
+        ? ref.watch(sharedMixerStripProvider(vPot.strip!)).value?.pan
+        : null;
+    final vPotRing = vPot != null && !isOmc
         ? (ref.watch(mcuVPotRingProvider(vPot.strip!)).value ??
               ref.read(midiServiceProvider).mcuVPotRing(vPot.strip!))
         : null;
+    final omcPos = (sharedPan != null && sharedPan.isAvailable)
+        ? ((sharedPan.value14 / 16383.0) * 10.0).round().clamp(0, 10) + 1
+        : null;
+    final panDisplayText =
+        (isOmc && sharedPan != null && sharedPan.display.isNotEmpty)
+        ? sharedPan.display
+        : ControlValueFormatter.formatEncoder(
+            widget.payload,
+            _currentValue,
+            vPotRing: vPotRing,
+          );
     final monitorLit = vPot != null && widget.enableVPotPush && _vPotPushActive;
     final canPerform =
         widget.isActive &&
@@ -305,9 +326,9 @@ class _EndlessEncoderWidgetState extends ConsumerState<EndlessEncoderWidget>
                           accentColor: widget.accentColor,
                           isVPot: vPot != null,
                           vPotPosition: vPot != null
-                              ? vPotRing?.position
+                              ? (isOmc ? omcPos : vPotRing?.position)
                               : null,
-                          vPotRingMask: vPot != null
+                          vPotRingMask: vPot != null && !isOmc
                               ? vPotRing?.ringState.segmentMask
                               : null,
                           continuousVPotArc: widget.continuousVPotArc,
@@ -331,11 +352,7 @@ class _EndlessEncoderWidgetState extends ConsumerState<EndlessEncoderWidget>
                             child: FittedBox(
                               fit: BoxFit.scaleDown,
                               child: Text(
-                                ControlValueFormatter.formatEncoder(
-                                  widget.payload,
-                                  _currentValue,
-                                  vPotRing: vPotRing,
-                                ),
+                                panDisplayText,
                                 maxLines: 1,
                                 softWrap: false,
                                 style: TextStyle(

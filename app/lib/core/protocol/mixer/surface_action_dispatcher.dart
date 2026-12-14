@@ -147,6 +147,35 @@ final class SurfaceActionDispatcher {
   static int _leaseKey(OmcHostDomain domain, int slot, int paramIndex) =>
       ((domain.id & 0xFF) << 16) | ((slot & 0xFF) << 8) | (paramIndex & 0xFF);
 
+  /// Maps `(domain, slot, paramIndex)` to a non-overlapping 14-bit CC MSB index (`0..31`).
+  ///
+  /// The LSB always uses `ccMsb + 32` (`32..63`), keeping every extended domain
+  /// outside `CC 102..119` and giving distinct addresses per QC bank, EQ band,
+  /// and Send slot.
+  static int? extendedCcMsb(OmcHostDomain domain, int slot, int paramIndex) {
+    switch (domain) {
+      case OmcHostDomain.quickControl:
+        if (slot < 0 || slot > 1 || paramIndex < 0 || paramIndex > 7) {
+          return null;
+        }
+        return 16 + (slot * 8) + paramIndex;
+      case OmcHostDomain.eq:
+        if (slot == 4 && paramIndex == 0) return 20;
+        if (slot < 0 || slot > 3 || paramIndex < 0 || paramIndex > 4) {
+          return null;
+        }
+        return (slot * 5) + paramIndex;
+      case OmcHostDomain.send:
+        if (slot < 0 || slot > 7 || paramIndex < 0 || paramIndex > 3) {
+          return null;
+        }
+        return (slot * 4) + paramIndex;
+      case OmcHostDomain.mixer:
+        if (paramIndex < 0 || paramIndex > 15) return null;
+        return 16 + paramIndex;
+    }
+  }
+
   bool get hasAnyLease => _activeGestures.isNotEmpty;
 
   List<SurfaceGestureLease> get activeLeases =>
@@ -517,7 +546,13 @@ final class SurfaceActionDispatcher {
           OmcHostDomain.send => OmcHostCcConstants.sendChannel,
         };
         final clamped = value14.clamp(0, 16383);
-        final ccMsb = (paramIndex & 0x1F) + 16;
+        final ccMsb = extendedCcMsb(domain, slot, paramIndex);
+        if (ccMsb == null) {
+          return const SurfaceDispatchResult(
+            rejected: true,
+            rejectionReason: 'Extended parameter slot/index out of range',
+          );
+        }
         return SurfaceDispatchResult(
           midiEvents: [
             MidiEvent(

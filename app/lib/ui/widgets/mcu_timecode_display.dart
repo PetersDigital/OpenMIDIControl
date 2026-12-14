@@ -4,10 +4,15 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/models/midi_route_bindings.dart';
 import '../midi_settings_state.dart'
-    show mcuRouteActiveProvider, mcuTimecodeProvider;
+    show
+        effectiveSurfaceProtocolProvider,
+        mcuRouteActiveProvider,
+        mcuTimecodeProvider,
+        sharedMixerTransportProvider;
 
-/// Standalone leaf widget displaying MCU timecode and 2-char assignment
+/// Standalone leaf widget displaying MCU or OMC-HP timecode and tempo/assignment
 /// in the top header bar without triggering parent rebuilds.
 class McuTimecodeDisplay extends ConsumerWidget {
   const McuTimecodeDisplay({super.key});
@@ -15,16 +20,31 @@ class McuTimecodeDisplay extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final mcuActive = ref.watch(mcuRouteActiveProvider).value ?? false;
-    final state = ref.watch(mcuTimecodeProvider).value;
-    if (!mcuActive && state == null) {
+    final protocol = ref.watch(effectiveSurfaceProtocolProvider);
+    final isOmc = protocol == SurfaceProtocol.openHostProtocol;
+    final omcTransport = isOmc
+        ? ref.watch(sharedMixerTransportProvider).value
+        : null;
+    final state = isOmc ? null : ref.watch(mcuTimecodeProvider).value;
+    if (!mcuActive && state == null && omcTransport == null) {
       return const SizedBox.shrink();
     }
-    final hasTc = state?.hasTimecode ?? false;
-    final hasAsg = state?.hasAssignment ?? false;
-    final rawTc = hasTc ? state!.timecode : '00.00.00.000';
-    final tcText = (hasTc && rawTc.length > 12 && rawTc.startsWith('0'))
+    final hasTc = isOmc
+        ? (omcTransport != null && omcTransport.timeString.isNotEmpty)
+        : (state?.hasTimecode ?? false);
+    final hasAsg = isOmc
+        ? (omcTransport != null && omcTransport.bpmX100 > 0)
+        : (state?.hasAssignment ?? false);
+    final rawTc = hasTc
+        ? (isOmc ? omcTransport!.timeString : state!.timecode)
+        : '00.00.00.000';
+    final tcText =
+        (!isOmc && hasTc && rawTc.length > 12 && rawTc.startsWith('0'))
         ? rawTc.substring(1)
         : rawTc;
+    final badgeText = isOmc
+        ? '${(omcTransport!.bpmX100 / 100).round()} BPM'
+        : (state?.assignment ?? '');
 
     return RepaintBoundary(
       child: Semantics(
@@ -43,7 +63,7 @@ class McuTimecodeDisplay extends ConsumerWidget {
                 children: [
                   if (hasAsg) ...[
                     Text(
-                      state!.assignment,
+                      badgeText,
                       maxLines: 1,
                       softWrap: false,
                       style: const TextStyle(

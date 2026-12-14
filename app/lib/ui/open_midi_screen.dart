@@ -21,12 +21,14 @@ import 'midi_service.dart';
 import 'midi_settings_state.dart'
     show
         effectiveSurfaceLabelProvider,
+        effectiveSurfaceProtocolProvider,
         mcuLampLitProvider,
         mcuRouteActiveProvider,
         mcuSessionStatusProvider,
         midiRouteBindingsProvider,
         midiRouteStatusProvider,
-        sharedMixerStateProvider;
+        sharedMixerStateProvider,
+        sharedMixerTransportProvider;
 import 'network_midi2_connection_state.dart';
 import 'performance_ticker_mixin.dart';
 import 'layout_document_state.dart';
@@ -1289,10 +1291,10 @@ class _GridButtonState extends ConsumerState<_GridButton>
     if (_pointer != null || event.buttons != kPrimaryButton) return;
     final midi = ref.read(midiServiceProvider);
     setState(() => _pointer = event.pointer);
-    final token = midi.mcuRouteToken;
+    final token = midi.surfaceRouteToken;
     if (token != null) {
       _tapMcu = () {
-        if (identical(token, midi.mcuRouteToken)) {
+        if (identical(token, midi.surfaceRouteToken)) {
           midi.tapMcuSwitch(mcuTarget);
         }
       };
@@ -1328,6 +1330,8 @@ class _GridButtonState extends ConsumerState<_GridButton>
   Widget build(BuildContext context) {
     ref.watch(midiRouteBindingsProvider);
     final mcuRoute = ref.watch(mcuRouteActiveProvider).value ?? false;
+    final protocol = ref.watch(effectiveSurfaceProtocolProvider);
+    final isOmc = protocol == SurfaceProtocol.openHostProtocol;
     final mcuTarget = McuActionPayload.transport(
       McuCodec.headerActions[widget.role.index],
     );
@@ -1345,8 +1349,23 @@ class _GridButtonState extends ConsumerState<_GridButton>
     );
     final address = HeaderTransportMappingsNotifier.feedbackAddress(payload);
     final enabled = mcuRoute || (address != null && payload != null);
+    final omcTransport = isOmc && mcuRoute
+        ? ref.watch(sharedMixerTransportProvider).value
+        : null;
     final isLit = mcuRoute
-        ? ref.watch(mcuLampLitProvider(McuCodec.switchNote(mcuTarget)))
+        ? isOmc
+              ? switch (widget.role) {
+                  HeaderTransportRole.play =>
+                    omcTransport?.playing.boolValue ?? false,
+                  HeaderTransportRole.record =>
+                    omcTransport?.recording.boolValue ?? false,
+                  HeaderTransportRole.stop =>
+                    omcTransport != null &&
+                        !omcTransport.playing.boolValue &&
+                        !omcTransport.recording.boolValue,
+                  _ => false,
+                }
+              : ref.watch(mcuLampLitProvider(McuCodec.switchNote(mcuTarget)))
         : address != null &&
               ref.watch(
                 controlStateProvider.select(

@@ -123,6 +123,7 @@ final class MixerParameterState {
 
   double get normalized => value14.clamp(0, 16383) / 16383.0;
   bool get isAvailable => availability == MixerAvailability.available;
+  bool get isDisabled => availability == MixerAvailability.disabled;
 
   MixerParameterState copyWith({
     MixerAvailability? availability,
@@ -188,6 +189,8 @@ final class MixerMeterState {
   final bool aboveRange;
   final bool overload;
   final int updatedAtMs;
+
+  bool get isAvailable => availability == MixerAvailability.available;
 
   @override
   bool operator ==(Object other) =>
@@ -502,6 +505,55 @@ final class MixerTransportState {
   );
 }
 
+/// Key identifying one parameter within an OMC-HP domain and slot.
+typedef MixerParameterKey = ({OmcHostDomain domain, int slot, int paramIndex});
+
+/// Typed projection of a single Channel EQ band (`slot` 0..3).
+final class MixerEqBandState {
+  const MixerEqBandState({
+    required this.band,
+    required this.enabled,
+    required this.frequency,
+    required this.gain,
+    required this.q,
+    required this.filterType,
+  });
+
+  final int band;
+  final MixerParameterState enabled;
+  final MixerParameterState frequency;
+  final MixerParameterState gain;
+  final MixerParameterState q;
+  final MixerParameterState filterType;
+
+  bool get isAvailable =>
+      enabled.isAvailable ||
+      frequency.isAvailable ||
+      gain.isAvailable ||
+      q.isAvailable;
+}
+
+/// Typed projection of a single channel Send (`slot` 0..7).
+final class MixerSendState {
+  const MixerSendState({
+    required this.slot,
+    required this.level,
+    required this.enabled,
+    required this.prePost,
+    required this.pan,
+  });
+
+  final int slot;
+  final MixerParameterState level;
+  final MixerParameterState enabled;
+  final MixerParameterState prePost;
+  final MixerParameterState pan;
+
+  bool get isAvailable => level.isAvailable || enabled.isAvailable;
+  String get destination =>
+      level.label.isNotEmpty ? level.label : 'Send ${slot + 1}';
+}
+
 /// Complete protocol-independent mixer snapshot for 8 channel strips + master.
 final class MixerState {
   MixerState({
@@ -510,6 +562,7 @@ final class MixerState {
     List<MixerStripState>? strips,
     this.bank = const MixerBankState(),
     this.transport = const MixerTransportState(),
+    Map<MixerParameterKey, MixerParameterState> parameters = const {},
     this.revision = 0,
     this.updatedAtMs = 0,
   }) : strips = List<MixerStripState>.unmodifiable(
@@ -518,21 +571,106 @@ final class MixerState {
                totalSlots,
                (i) => MixerStripState(slot: i),
              ),
+       ),
+       parameters = Map<MixerParameterKey, MixerParameterState>.unmodifiable(
+         parameters,
        );
 
   static const int channelStripCount = 8;
   static const int masterSlot = 8;
   static const int totalSlots = 9;
+  static const int quickControlCount = 8;
+  static const int eqBandCount = 4;
+  static const int eqBypassSlot = 4;
+  static const int sendCount = 8;
 
   final HostSessionState session;
   final OmcHostCapabilities capabilities;
   final List<MixerStripState> strips;
   final MixerBankState bank;
   final MixerTransportState transport;
+  final Map<MixerParameterKey, MixerParameterState> parameters;
   final int revision;
   final int updatedAtMs;
 
   MixerStripState stripAt(int slot) => strips[slot];
+
+  MixerStripState? get selectedStrip {
+    final slot = bank.selectedSlot;
+    if (slot >= 0 && slot < strips.length && strips[slot].present) {
+      return strips[slot];
+    }
+    if (bank.selectedTrackId.isNotEmpty) {
+      for (final s in strips) {
+        if (s.present && s.trackId == bank.selectedTrackId) return s;
+      }
+    }
+    for (final s in strips) {
+      if (s.present && s.selected.boolValue) return s;
+    }
+    return null;
+  }
+
+  MixerParameterState parameterAt(
+    OmcHostDomain domain,
+    int slot,
+    int paramIndex,
+  ) =>
+      parameters[(domain: domain, slot: slot, paramIndex: paramIndex)] ??
+      MixerParameterState.unavailable;
+
+  /// Reads 8 Quick Controls for selected track (`slot: 0`) or Focused QC (`slot: 1`).
+  List<MixerParameterState> quickControls({bool focused = false}) {
+    final slot = focused ? 1 : 0;
+    return List<MixerParameterState>.generate(
+      quickControlCount,
+      (i) => parameterAt(OmcHostDomain.quickControl, slot, i),
+      growable: false,
+    );
+  }
+
+  bool get hasFocusedQuickControls {
+    for (var i = 0; i < quickControlCount; i++) {
+      final p = parameterAt(OmcHostDomain.quickControl, 1, i);
+      if (p.availability != MixerAvailability.unavailable &&
+          p.availability != MixerAvailability.unknown) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Reads 4-band Channel EQ (`slot 0..3`, params enable/freq/gain/q/type) and bypass (`slot 4`).
+  ({MixerParameterState bypass, List<MixerEqBandState> bands}) channelEq() {
+    return (
+      bypass: parameterAt(OmcHostDomain.eq, eqBypassSlot, 0),
+      bands: List<MixerEqBandState>.generate(
+        eqBandCount,
+        (b) => MixerEqBandState(
+          band: b,
+          enabled: parameterAt(OmcHostDomain.eq, b, 0),
+          frequency: parameterAt(OmcHostDomain.eq, b, 1),
+          gain: parameterAt(OmcHostDomain.eq, b, 2),
+          q: parameterAt(OmcHostDomain.eq, b, 3),
+          filterType: parameterAt(OmcHostDomain.eq, b, 4),
+        ),
+        growable: false,
+      ),
+    );
+  }
+
+  /// Reads up to 8 channel sends (`slot 0..7`, params level/enable/prePost/pan).
+  List<MixerSendState> sends() => List<MixerSendState>.generate(
+    sendCount,
+    (s) => MixerSendState(
+      slot: s,
+      level: parameterAt(OmcHostDomain.send, s, 0),
+      enabled: parameterAt(OmcHostDomain.send, s, 1),
+      prePost: parameterAt(OmcHostDomain.send, s, 2),
+      pan: parameterAt(OmcHostDomain.send, s, 3),
+    ),
+    growable: false,
+  );
 
   MixerState copyWith({
     HostSessionState? session,
@@ -540,6 +678,7 @@ final class MixerState {
     List<MixerStripState>? strips,
     MixerBankState? bank,
     MixerTransportState? transport,
+    Map<MixerParameterKey, MixerParameterState>? parameters,
     int? revision,
     int? updatedAtMs,
   }) => MixerState(
@@ -548,6 +687,7 @@ final class MixerState {
     strips: strips ?? this.strips,
     bank: bank ?? this.bank,
     transport: transport ?? this.transport,
+    parameters: parameters ?? this.parameters,
     revision: revision ?? this.revision,
     updatedAtMs: updatedAtMs ?? this.updatedAtMs,
   );
@@ -557,5 +697,16 @@ final class MixerState {
     final next = List<MixerStripState>.of(strips);
     next[slot] = updated;
     return copyWith(strips: next);
+  }
+
+  MixerState replaceParameter(
+    OmcHostDomain domain,
+    int slot,
+    int paramIndex,
+    MixerParameterState updated,
+  ) {
+    final next = Map<MixerParameterKey, MixerParameterState>.of(parameters);
+    next[(domain: domain, slot: slot, paramIndex: paramIndex)] = updated;
+    return copyWith(parameters: next);
   }
 }

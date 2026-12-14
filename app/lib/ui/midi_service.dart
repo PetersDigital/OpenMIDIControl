@@ -30,6 +30,7 @@ import '../core/protocol/mixer/mcu_mixer_adapter.dart';
 import '../core/protocol/mixer/mixer_state.dart';
 import '../core/protocol/mixer/omc_host_mixer_adapter.dart';
 import '../core/protocol/mixer/surface_action_dispatcher.dart';
+import '../core/protocol/omc_host/omc_host_cc_transport.dart';
 import '../core/protocol/omc_host/omc_host_coordinator.dart';
 import '../core/protocol/omc_host/omc_host_message.dart';
 import '../core/protocol/omc_host/omc_host_protocol_node.dart';
@@ -249,6 +250,7 @@ class MidiService {
   SurfaceProtocol? get effectiveSurfaceProtocol =>
       resolveSurfaceProtocol(_bindings, _surfaceProtocols);
   Object? get mcuRouteToken => _mcuProtocol;
+  Object? get surfaceRouteToken => _mcuProtocol ?? _omcProtocol;
   Stream<NetworkMidi2PortStatus?> watchNetworkMidiRoute() =>
       _networkRoute.watchStatus();
   Stream<String> get networkMidiErrors => _networkRoute.errors;
@@ -410,7 +412,13 @@ class MidiService {
   final _mcuMixer = McuMixerAdapter();
   final _omcMixer = OmcHostMixerAdapter();
   late final OmcHostCoordinator _omcCoordinator = OmcHostCoordinator(
+    session: OmcHostSession(baseRetryMs: 750),
     adapter: _omcMixer,
+    handshakeRetryDelaysMs: const <int>[1000, 1500, 2500, 4000],
+    incompleteSnapshotTimeoutMs: 8000,
+    recoveringProbeTimeoutMs: 1000,
+    extendSnapshotTimeoutOnProgress: true,
+    debugLogger: (msg) => debugPrint('[OMC-HP] $msg'),
   );
   final _sharedMixerChanges = StreamController<MixerState>.broadcast();
   int _lastPanPageResetMs = -10000;
@@ -430,6 +438,9 @@ class MidiService {
   bool _networkOmcSurface = false;
   bool _lastOmcReady = false;
   Timer? _omcPollTimer;
+  Timer? _omcFrameTimer;
+  final _omcPendingFrames = Queue<List<MidiEvent>>();
+  static const int _omcFrameIntervalMs = 38;
   bool _autoModeRequested = false;
   int _autoRouteRequest = 0;
   SurfaceDetector? _surfaceDetector;
@@ -874,16 +885,81 @@ class MidiService {
     if (_isDisposed || _omcPollTimer != null) return;
     _omcPollTimer = Timer.periodic(const Duration(milliseconds: 100), (_) {
       if (_isDisposed || _omcProtocol == null) return;
+      if (_omcPendingFrames.isNotEmpty) return;
       _omcCoordinator.poll(_stopwatch.elapsedMilliseconds);
       _flushOmcOutputs();
     });
+  }
+
+  void _onOmcFrameTimer() {
+    _omcFrameTimer = null;
+    if (_isDisposed || _omcProtocol == null) return;
+    _drainPendingOmcFrames();
+  }
+
+  void _drainPendingOmcFrames() {
+    if (_isDisposed ||
+        _omcFrameTimer != null ||
+        _omcPendingFrames.isEmpty ||
+        outgoingRouter.getNode('surfaceSink') == null) {
+      return;
+    }
+    final frame = _omcPendingFrames.removeFirst();
+    outgoingRouter.process('surfaceSink', frame);
+    _omcFrameTimer = Timer(
+      const Duration(milliseconds: _omcFrameIntervalMs),
+      _onOmcFrameTimer,
+    );
+  }
+
+  static bool _isFramingControlCc(MidiEvent e) =>
+      e.status == 0xB0 &&
+      (e.channel == OmcHostCcConstants.controlChannel ||
+          e.channel == OmcHostCcConstants.metadataChannel) &&
+      e.data1 >= OmcHostCcConstants.dataCcMin &&
+      e.data1 <= OmcHostCcConstants.endCc;
+
+  void _enqueueOutboundOmcEvents(List<MidiEvent> events) {
+    final immediate = <MidiEvent>[];
+    List<MidiEvent>? currentFrame;
+    for (final e in events) {
+      if (_isFramingControlCc(e)) {
+        if (e.data1 == OmcHostCcConstants.beginCc) {
+          if (currentFrame != null) {
+            _omcPendingFrames.addLast(currentFrame);
+          }
+          currentFrame = <MidiEvent>[e];
+        } else if (currentFrame != null) {
+          currentFrame.add(e);
+          if (e.data1 == OmcHostCcConstants.endCc) {
+            _omcPendingFrames.addLast(currentFrame);
+            currentFrame = null;
+          }
+        } else {
+          immediate.add(e);
+        }
+      } else {
+        if (currentFrame != null) {
+          _omcPendingFrames.addLast(currentFrame);
+          currentFrame = null;
+        }
+        immediate.add(e);
+      }
+    }
+    if (currentFrame != null) {
+      _omcPendingFrames.addLast(currentFrame);
+    }
+    if (immediate.isNotEmpty && outgoingRouter.getNode('surfaceSink') != null) {
+      outgoingRouter.process('surfaceSink', immediate);
+    }
+    _drainPendingOmcFrames();
   }
 
   void _flushOmcOutputs() {
     if (_isDisposed) return;
     final events = _omcCoordinator.takeOutboundEvents();
     if (events.isNotEmpty && outgoingRouter.getNode('surfaceSink') != null) {
-      outgoingRouter.process('surfaceSink', events);
+      _enqueueOutboundOmcEvents(events);
     }
     final stateChanged = _omcCoordinator.takeStateChanged();
     final isReady = _omcCoordinator.isReady;
@@ -907,6 +983,9 @@ class MidiService {
     _omcSessionRequest++;
     _omcPollTimer?.cancel();
     _omcPollTimer = null;
+    _omcFrameTimer?.cancel();
+    _omcFrameTimer = null;
+    _omcPendingFrames.clear();
     final wasReady = _lastOmcReady;
     final nowMs = _stopwatch.elapsedMilliseconds;
     if (disableCoordinator) {
@@ -1478,6 +1557,122 @@ class MidiService {
       SurfaceTransportButtonAction(action: target.action!, pressed: pressed),
     _ => null,
   };
+
+  /// Sends an extended strip button (e.g. Monitor, Listen, Editor, Instrument)
+  /// over OMC-HP when active. Returns `false` if unavailable.
+  bool sendSurfaceStripButton(
+    int strip,
+    SurfaceStripButton button, {
+    required bool pressed,
+  }) {
+    if (_omcProtocol == null) return false;
+    final ok = _omcCoordinator.dispatchAction(
+      SurfaceStripButtonAction(strip: strip, button: button, pressed: pressed),
+      nowMs: _stopwatch.elapsedMilliseconds,
+    );
+    _flushOmcOutputs();
+    return ok;
+  }
+
+  /// Acquires an owned gesture lease for an extended parameter (Quick Controls, EQ, Sends).
+  SurfaceGestureLease? beginOmcParameterGesture({
+    required OmcHostDomain domain,
+    required int slot,
+    required int paramIndex,
+    required Object owner,
+  }) {
+    if (_omcProtocol == null) return null;
+    final lease = _omcCoordinator.beginGesture(
+      domain: domain,
+      slot: slot,
+      paramIndex: paramIndex,
+      owner: owner,
+      nowMs: _stopwatch.elapsedMilliseconds,
+    );
+    _flushOmcOutputs();
+    return lease;
+  }
+
+  /// Updates an active extended parameter gesture while validating ownership & track identity.
+  bool updateOmcParameterGesture({
+    required SurfaceGestureLease lease,
+    required int value14,
+    bool isFinal = false,
+  }) {
+    if (_omcProtocol == null) return false;
+    final accepted = _omcCoordinator.updateGesture(
+      lease: lease,
+      action: SurfaceParameterAction(
+        domain: lease.domain,
+        slot: lease.slot,
+        paramIndex: lease.paramIndex,
+        value14: value14,
+        isFinal: isFinal,
+      ),
+      nowMs: _stopwatch.elapsedMilliseconds,
+    );
+    _flushOmcOutputs();
+    return accepted;
+  }
+
+  /// Releases an owned extended parameter gesture cleanly.
+  bool endOmcParameterGesture({
+    required SurfaceGestureLease lease,
+    required int finalValue14,
+    bool cancelled = false,
+  }) {
+    if (_omcProtocol == null) return false;
+    final ended = _omcCoordinator.endGesture(
+      lease: lease,
+      finalValue14: finalValue14,
+      cancelled: cancelled,
+      nowMs: _stopwatch.elapsedMilliseconds,
+    );
+    _flushOmcOutputs();
+    return ended;
+  }
+
+  /// Sends a discrete OMC-HP parameter value (e.g. EQ band toggle or send enable).
+  bool sendOmcParameterValue({
+    required OmcHostDomain domain,
+    required int slot,
+    required int paramIndex,
+    required int value14,
+    bool isFinal = true,
+  }) {
+    if (_omcProtocol == null) return false;
+    final sent = _omcCoordinator.dispatchAction(
+      SurfaceParameterAction(
+        domain: domain,
+        slot: slot,
+        paramIndex: paramIndex,
+        value14: value14,
+        isFinal: isFinal,
+      ),
+      nowMs: _stopwatch.elapsedMilliseconds,
+    );
+    _flushOmcOutputs();
+    return sent;
+  }
+
+  /// Dispatches a reliable host action code (e.g. clip reset or Follow Lock toggle).
+  bool sendOmcActionCode(
+    int actionCode, {
+    int slot = 0,
+    int paramIndex = 0,
+    int arg = 0,
+  }) {
+    if (_omcProtocol == null) return false;
+    final sent = _omcCoordinator.dispatchHostActionCode(
+      actionCode,
+      slot: slot,
+      paramIndex: paramIndex,
+      arg: arg,
+      nowMs: _stopwatch.elapsedMilliseconds,
+    );
+    _flushOmcOutputs();
+    return sent;
+  }
 
   Future<void> _initWorker() async {
     if (_isDisposed) return;

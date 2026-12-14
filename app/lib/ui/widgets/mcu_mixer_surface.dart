@@ -12,19 +12,25 @@ import '../../core/models/action_payload.dart';
 import '../../core/models/layout_models.dart';
 import '../../core/protocol/mcu/mcu_codec.dart';
 import '../../core/protocol/mcu/mcu_meter_state.dart';
+import '../../core/protocol/mixer/mixer_state.dart';
+import '../../core/protocol/mixer/surface_action_dispatcher.dart';
 import '../../core/utils/control_value_formatter.dart';
 import '../midi_action_dispatcher.dart';
 import '../midi_service.dart';
 import '../midi_settings_state.dart'
     show
+        effectiveSurfaceProtocolProvider,
         mcuFaderProvider,
         mcuLampLitProvider,
         mcuLcdStripProvider,
         mcuMeterProvider,
-        mcuRouteActiveProvider;
+        mcuRouteActiveProvider,
+        sharedMixerStateProvider,
+        sharedMixerStripProvider;
 import '../performance_ticker_mixin.dart';
 import 'endless_encoder.dart';
 import 'mcu_meter_bar.dart';
+import 'omc_extended_pages.dart';
 
 /// Returns `true` when [page] represents an MCU 8-track + Master mixer page.
 bool isMcuMixerPage(LayoutPage page) {
@@ -76,6 +82,8 @@ class McuMixerSurface extends ConsumerStatefulWidget {
   ConsumerState<McuMixerSurface> createState() => _McuMixerSurfaceState();
 }
 
+enum _DawSubPage { mix, quickControls, eq, sends }
+
 enum _McuNavState { idle, manualBankPending, autoFollowCooldown }
 
 enum _PendingBankMode {
@@ -87,6 +95,7 @@ enum _PendingBankMode {
 }
 
 class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
+  _DawSubPage _subPage = _DawSubPage.mix;
   int _subBank = 0;
   bool _followLocked = false;
   int _touchResetEpoch = 0;
@@ -303,6 +312,10 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
 
   void _toggleFollowLock() {
     setState(() => _followLocked = !_followLocked);
+    if (ref.read(effectiveSurfaceProtocolProvider) ==
+        SurfaceProtocol.openHostProtocol) {
+      ref.read(midiServiceProvider).sendOmcActionCode(2);
+    }
     if (!_followLocked) {
       _followDebounceTimer?.cancel();
       _cooldownTimer?.cancel();
@@ -353,6 +366,39 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
   @override
   Widget build(BuildContext context) {
     final mcuRouteActive = ref.watch(mcuRouteActiveProvider).value ?? false;
+    final protocol = ref.watch(effectiveSurfaceProtocolProvider);
+    final isOmc = protocol == SurfaceProtocol.openHostProtocol;
+    final sharedMixer = isOmc
+        ? ref.watch(sharedMixerStateProvider).value
+        : null;
+    final activeSubPage = isOmc ? _subPage : _DawSubPage.mix;
+    final followLocked = isOmc && sharedMixer != null
+        ? sharedMixer.bank.followLocked
+        : _followLocked;
+
+    if (isOmc &&
+        sharedMixer != null &&
+        widget.isActive &&
+        !followLocked &&
+        _navState == _McuNavState.idle &&
+        !ref.read(midiServiceProvider).hasHeldMcuFader) {
+      final selSlot = sharedMixer.bank.selectedSlot;
+      if (selSlot >= 0 && selSlot < 8) {
+        final targetSubBank = selSlot < 4 ? 0 : 1;
+        if (targetSubBank != _subBank) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted ||
+                !widget.isActive ||
+                _navState != _McuNavState.idle ||
+                _subBank == targetSubBank ||
+                ref.read(midiServiceProvider).hasHeldMcuFader) {
+              return;
+            }
+            setState(() => _subBank = targetSubBank);
+          });
+        }
+      }
+    }
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -364,8 +410,24 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
           children: [
             _McuBankBar(
               isCompact: isCompact,
-              followLocked: _followLocked,
+              followLocked: followLocked,
               enabled: widget.isActive && mcuRouteActive,
+              isOmc: isOmc,
+              subPage: activeSubPage,
+              bankLabel:
+                  isOmc &&
+                      sharedMixer != null &&
+                      (sharedMixer.bank.bankOffset > 0 ||
+                          sharedMixer.strips.any((s) => s.present))
+                  ? '${sharedMixer.bank.bankOffset + 1}–${sharedMixer.bank.bankOffset + 8}'
+                  : null,
+              onSelectSubPage: (next) {
+                if (_subPage == next) return;
+                setState(() {
+                  _touchResetEpoch++;
+                  _subPage = next;
+                });
+              },
               onToggleFollowLock: _toggleFollowLock,
               onPageForward: () =>
                   _stepPageForward(ref.read(midiServiceProvider)),
@@ -374,33 +436,55 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
               onBankJumpStart: _onBankJumpStart,
             ),
             Expanded(
-              child: Container(
-                color: _McuColors.panBg,
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (var strip = start; strip < start + count; strip++)
-                      Expanded(
-                        child: _McuTrackStrip(
-                          key: ValueKey('mcu_strip_$strip'),
-                          strip: strip,
-                          isActive: widget.isActive,
-                          freezeDisplay:
-                              _navState == _McuNavState.manualBankPending,
-                          touchResetEpoch: _touchResetEpoch,
-                          onTouchChanged: _onFaderTouchChanged,
+              child: IndexedStack(
+                index: activeSubPage.index,
+                children: [
+                  Container(
+                    color: _McuColors.panBg,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (var strip = start; strip < start + count; strip++)
+                          Expanded(
+                            child: _McuTrackStrip(
+                              key: ValueKey('mcu_strip_$strip'),
+                              strip: strip,
+                              isActive:
+                                  widget.isActive &&
+                                  activeSubPage == _DawSubPage.mix,
+                              freezeDisplay:
+                                  _navState == _McuNavState.manualBankPending,
+                              touchResetEpoch: _touchResetEpoch,
+                              onTouchChanged: _onFaderTouchChanged,
+                            ),
+                          ),
+                        Expanded(
+                          child: _McuMasterStrip(
+                            key: const ValueKey('mcu_strip_master'),
+                            isActive:
+                                widget.isActive &&
+                                activeSubPage == _DawSubPage.mix,
+                            touchResetEpoch: _touchResetEpoch,
+                            onTouchChanged: _onFaderTouchChanged,
+                          ),
                         ),
-                      ),
-                    Expanded(
-                      child: _McuMasterStrip(
-                        key: const ValueKey('mcu_strip_master'),
-                        isActive: widget.isActive,
-                        touchResetEpoch: _touchResetEpoch,
-                        onTouchChanged: _onFaderTouchChanged,
-                      ),
+                      ],
                     ),
-                  ],
-                ),
+                  ),
+                  OmcQuickControlsPage(
+                    isActive:
+                        widget.isActive &&
+                        activeSubPage == _DawSubPage.quickControls,
+                  ),
+                  OmcChannelEqPage(
+                    isActive:
+                        widget.isActive && activeSubPage == _DawSubPage.eq,
+                  ),
+                  OmcSendsPage(
+                    isActive:
+                        widget.isActive && activeSubPage == _DawSubPage.sends,
+                  ),
+                ],
               ),
             ),
           ],
@@ -415,6 +499,10 @@ class _McuBankBar extends StatelessWidget {
     required this.isCompact,
     required this.followLocked,
     required this.enabled,
+    this.isOmc = false,
+    this.subPage = _DawSubPage.mix,
+    this.bankLabel,
+    this.onSelectSubPage,
     required this.onToggleFollowLock,
     required this.onPageForward,
     required this.onPageBackward,
@@ -424,6 +512,10 @@ class _McuBankBar extends StatelessWidget {
   final bool isCompact;
   final bool followLocked;
   final bool enabled;
+  final bool isOmc;
+  final _DawSubPage subPage;
+  final String? bankLabel;
+  final ValueChanged<_DawSubPage>? onSelectSubPage;
   final VoidCallback onToggleFollowLock;
   final VoidCallback onPageForward;
   final VoidCallback onPageBackward;
@@ -431,6 +523,38 @@ class _McuBankBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    Widget subPageTab(_DawSubPage tab, String label) {
+      final selected = subPage == tab;
+      return GestureDetector(
+        onTap: () => onSelectSubPage?.call(tab),
+        behavior: HitTestBehavior.opaque,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected
+                ? _McuColors.controlBlue.withValues(alpha: 0.16)
+                : Colors.transparent,
+            border: Border(
+              bottom: BorderSide(
+                width: 2,
+                color: selected ? _McuColors.controlBlue : Colors.transparent,
+              ),
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.7,
+              color: selected ? _McuColors.controlBlue : _McuColors.secondaryFg,
+            ),
+          ),
+        ),
+      );
+    }
+
     return Container(
       height: 44,
       decoration: BoxDecoration(
@@ -442,6 +566,26 @@ class _McuBankBar extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (isOmc) ...[
+            subPageTab(_DawSubPage.mix, 'MIX'),
+            subPageTab(_DawSubPage.quickControls, 'QC'),
+            subPageTab(_DawSubPage.eq, 'EQ'),
+            subPageTab(_DawSubPage.sends, 'SENDS'),
+            if (bankLabel != null && !isCompact)
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Text(
+                    'CH $bankLabel',
+                    style: const TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                      color: _McuColors.secondaryFg,
+                    ),
+                  ),
+                ),
+              ),
+          ],
           Expanded(
             child: _BankActionButton(
               primary: '–8',
@@ -738,40 +882,83 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
   @override
   Widget build(BuildContext context) {
     final strip = widget.strip;
-    final lcd =
-        ref.watch(mcuLcdStripProvider(strip)).value ??
-        ref.read(midiServiceProvider).mcuLcdStrip(strip);
-    final trackName = (lcd != null && lcd.stripLabel.isNotEmpty)
-        ? lcd.stripLabel
-        : 'CH ${strip + 1}';
-    final selLit = ref.watch(
-      mcuLampLitProvider(
-        McuCodec.switchNote(
-          McuActionPayload.channelButton(strip, McuChannelButton.select),
-        ),
-      ),
-    );
-    final recLit = ref.watch(
-      mcuLampLitProvider(
-        McuCodec.switchNote(
-          McuActionPayload.channelButton(strip, McuChannelButton.recordArm),
-        ),
-      ),
-    );
-    final muteLit = ref.watch(
-      mcuLampLitProvider(
-        McuCodec.switchNote(
-          McuActionPayload.channelButton(strip, McuChannelButton.mute),
-        ),
-      ),
-    );
-    final soloLitLive = ref.watch(
-      mcuLampLitProvider(
-        McuCodec.switchNote(
-          McuActionPayload.channelButton(strip, McuChannelButton.solo),
-        ),
-      ),
-    );
+    final protocol = ref.watch(effectiveSurfaceProtocolProvider);
+    final isOmc = protocol == SurfaceProtocol.openHostProtocol;
+    final sharedStrip = isOmc
+        ? ref.watch(sharedMixerStripProvider(strip)).value
+        : null;
+    final lcd = !isOmc
+        ? (ref.watch(mcuLcdStripProvider(strip)).value ??
+              ref.read(midiServiceProvider).mcuLcdStrip(strip))
+        : null;
+    final trackName = isOmc
+        ? (sharedStrip != null && sharedStrip.title.isNotEmpty
+              ? sharedStrip.title
+              : (sharedStrip != null && !sharedStrip.present
+                    ? '—'
+                    : 'CH ${strip + 1}'))
+        : ((lcd != null && lcd.stripLabel.isNotEmpty)
+              ? lcd.stripLabel
+              : 'CH ${strip + 1}');
+    final trackAccentColor = isOmc && sharedStrip?.colorRgba != null
+        ? Color(sharedStrip!.colorRgba!)
+        : null;
+    final selLit = isOmc
+        ? (sharedStrip?.selected.boolValue ?? false)
+        : ref.watch(
+            mcuLampLitProvider(
+              McuCodec.switchNote(
+                McuActionPayload.channelButton(strip, McuChannelButton.select),
+              ),
+            ),
+          );
+    final recLit = isOmc
+        ? (sharedStrip?.recordEnable.boolValue ?? false)
+        : ref.watch(
+            mcuLampLitProvider(
+              McuCodec.switchNote(
+                McuActionPayload.channelButton(
+                  strip,
+                  McuChannelButton.recordArm,
+                ),
+              ),
+            ),
+          );
+    final muteLit = isOmc
+        ? (sharedStrip?.mute.boolValue ?? false)
+        : ref.watch(
+            mcuLampLitProvider(
+              McuCodec.switchNote(
+                McuActionPayload.channelButton(strip, McuChannelButton.mute),
+              ),
+            ),
+          );
+    final soloLitLive = isOmc
+        ? (sharedStrip?.solo.boolValue ?? false)
+        : ref.watch(
+            mcuLampLitProvider(
+              McuCodec.switchNote(
+                McuActionPayload.channelButton(strip, McuChannelButton.solo),
+              ),
+            ),
+          );
+    final monitorLit = isOmc
+        ? (sharedStrip?.monitor.boolValue ?? false)
+        : _monitorActive;
+    final monitorSupported =
+        !isOmc || (sharedStrip?.monitor.isAvailable ?? false);
+    final omcRead = sharedStrip?.automationRead;
+    final omcWrite = sharedStrip?.automationWrite;
+    final omcEditor = sharedStrip?.editorOpen;
+    final omcInstrument = sharedStrip?.instrumentOpen;
+    final showExtendedRow =
+        isOmc &&
+        sharedStrip != null &&
+        sharedStrip.present &&
+        ((omcRead?.isAvailable ?? false) ||
+            (omcWrite?.isAvailable ?? false) ||
+            (omcEditor?.isAvailable ?? false) ||
+            (omcInstrument?.isAvailable ?? false));
     if (!widget.freezeDisplay) {
       _cachedTrackName = trackName;
       _cachedSelLit = selLit;
@@ -798,28 +985,53 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
         }
       }
     });
-    ref.listen(mcuMeterProvider(strip), (_, next) {
-      if (!widget.isActive) return;
-      final meter = next.value;
-      final level = meter?.level ?? 0;
-      _liveMeterLevel.value = level;
-      _meterIdleTimer?.cancel();
-      if (level > 0) {
-        _meterIdleTimer = Timer(const Duration(milliseconds: 350), () {
-          if (mounted) _liveMeterLevel.value = 0;
-        });
-      }
-      if (meter != null &&
-          (meter.overload ||
-              meter.aboveRange ||
-              meter.level >= McuMeterState.maxLevel)) {
-        _peakTimer?.cancel();
-        _peakAlert.value = true;
-        _peakTimer = Timer(const Duration(milliseconds: 2500), () {
-          if (mounted) _peakAlert.value = false;
-        });
-      }
-    });
+    if (isOmc) {
+      ref.listen(sharedMixerStripProvider(strip), (_, next) {
+        if (!widget.isActive) return;
+        final sharedMeter = next.value?.meter;
+        if (sharedMeter == null || !sharedMeter.isAvailable) return;
+        final level = (sharedMeter.level * McuMeterState.maxLevel)
+            .round()
+            .clamp(0, McuMeterState.maxLevel);
+        _liveMeterLevel.value = level;
+        _meterIdleTimer?.cancel();
+        if (level > 0) {
+          _meterIdleTimer = Timer(const Duration(milliseconds: 350), () {
+            if (mounted) _liveMeterLevel.value = 0;
+          });
+        }
+        if (sharedMeter.overload || level >= McuMeterState.maxLevel) {
+          _peakTimer?.cancel();
+          _peakAlert.value = true;
+          _peakTimer = Timer(const Duration(milliseconds: 2500), () {
+            if (mounted) _peakAlert.value = false;
+          });
+        }
+      });
+    } else {
+      ref.listen(mcuMeterProvider(strip), (_, next) {
+        if (!widget.isActive) return;
+        final meter = next.value;
+        final level = meter?.level ?? 0;
+        _liveMeterLevel.value = level;
+        _meterIdleTimer?.cancel();
+        if (level > 0) {
+          _meterIdleTimer = Timer(const Duration(milliseconds: 350), () {
+            if (mounted) _liveMeterLevel.value = 0;
+          });
+        }
+        if (meter != null &&
+            (meter.overload ||
+                meter.aboveRange ||
+                meter.level >= McuMeterState.maxLevel)) {
+          _peakTimer?.cancel();
+          _peakAlert.value = true;
+          _peakTimer = Timer(const Duration(milliseconds: 2500), () {
+            if (mounted) _peakAlert.value = false;
+          });
+        }
+      });
+    }
 
     return DecoratedBox(
       position: DecorationPosition.foreground,
@@ -831,7 +1043,7 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // 1. Unified Track Name + SEL
+          // 1. Unified Track Name + SEL + optional host color strip
           _McuGateTile(
             payload: McuActionPayload.channelButton(
               strip,
@@ -840,10 +1052,15 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
             isActive: widget.isActive,
             child: Container(
               height: 44,
+              decoration: BoxDecoration(
+                color: displaySelLit
+                    ? _McuColors.selectedHeaderBg
+                    : _McuColors.headerBg,
+                border: trackAccentColor != null
+                    ? Border(top: BorderSide(color: trackAccentColor, width: 3))
+                    : null,
+              ),
               padding: const EdgeInsets.symmetric(horizontal: 4),
-              color: displaySelLit
-                  ? _McuColors.selectedHeaderBg
-                  : _McuColors.headerBg,
               alignment: Alignment.center,
               child: Text(
                 displayTrackName,
@@ -917,31 +1134,44 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
               Expanded(
                 child: Semantics(
                   container: true,
-                  label: _monitorActive ? 'Monitor ON' : 'Monitor OFF',
-                  child: GestureDetector(
-                    onTap: widget.isActive && mcuRouteActive
-                        ? () {
-                            ref
-                                .read(midiServiceProvider)
-                                .tapMcuSwitch(McuActionPayload.vPot(strip));
-                            setState(() => _monitorActive = !_monitorActive);
-                          }
-                        : null,
-                    behavior: HitTestBehavior.opaque,
-                    child: _StripSquareTile(
-                      height: 36,
-                      bgColor: _monitorActive
-                          ? _McuColors.monitorTileBg
-                          : _McuColors.tileOffBg,
-                      barColor: _monitorActive
-                          ? Colors.white
-                          : _McuColors.monitorBlue,
-                      child: Icon(
-                        Icons.volume_up_outlined,
-                        size: 15,
-                        color: _monitorActive
-                            ? _McuColors.monitorBlue
-                            : _McuColors.secondaryFg,
+                  label: monitorLit ? 'Monitor ON' : 'Monitor OFF',
+                  child: Opacity(
+                    opacity: monitorSupported ? 1.0 : 0.35,
+                    child: GestureDetector(
+                      onTap:
+                          widget.isActive && mcuRouteActive && monitorSupported
+                          ? () {
+                              final midi = ref.read(midiServiceProvider);
+                              if (isOmc) {
+                                midi.sendSurfaceStripButton(
+                                  strip,
+                                  SurfaceStripButton.monitor,
+                                  pressed: true,
+                                );
+                              } else {
+                                midi.tapMcuSwitch(McuActionPayload.vPot(strip));
+                                setState(
+                                  () => _monitorActive = !_monitorActive,
+                                );
+                              }
+                            }
+                          : null,
+                      behavior: HitTestBehavior.opaque,
+                      child: _StripSquareTile(
+                        height: 36,
+                        bgColor: monitorLit
+                            ? _McuColors.monitorTileBg
+                            : _McuColors.tileOffBg,
+                        barColor: monitorLit
+                            ? Colors.white
+                            : _McuColors.monitorBlue,
+                        child: Icon(
+                          Icons.volume_up_outlined,
+                          size: 15,
+                          color: monitorLit
+                              ? _McuColors.monitorBlue
+                              : _McuColors.secondaryFg,
+                        ),
                       ),
                     ),
                   ),
@@ -1012,12 +1242,31 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
             ],
           ),
 
-          // 4. Dedicated dB Readout
+          if (showExtendedRow)
+            _OmcExtendedStripRow(
+              strip: strip,
+              enabled: widget.isActive && mcuRouteActive,
+              read: omcRead!,
+              write: omcWrite!,
+              editor: omcEditor!,
+              instrument: omcInstrument!,
+            ),
+
+          // 4. Dedicated dB Readout (host formatted when stationary in OMC-HP)
           _McuDbReadout(
             rawListenable: _liveFaderRaw,
             touchedListenable: _faderTouched,
             meterLevelListenable: _liveMeterLevel,
             peakAlertListenable: _peakAlert,
+            exactDisplayText:
+                isOmc &&
+                    sharedStrip != null &&
+                    sharedStrip.volume.display.isNotEmpty
+                ? sharedStrip.volume.display
+                : null,
+            onClipResetTap: isOmc && mcuRouteActive
+                ? () => ref.read(midiServiceProvider).sendOmcActionCode(1)
+                : null,
           ),
 
           // 5. Flat Unified Fader (line only) + Embedded Audio Meter
@@ -1060,7 +1309,7 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
   }
 }
 
-class _McuMasterStrip extends StatefulWidget {
+class _McuMasterStrip extends ConsumerStatefulWidget {
   const _McuMasterStrip({
     super.key,
     required this.isActive,
@@ -1073,10 +1322,10 @@ class _McuMasterStrip extends StatefulWidget {
   final ValueChanged<bool> onTouchChanged;
 
   @override
-  State<_McuMasterStrip> createState() => _McuMasterStripState();
+  ConsumerState<_McuMasterStrip> createState() => _McuMasterStripState();
 }
 
-class _McuMasterStripState extends State<_McuMasterStrip> {
+class _McuMasterStripState extends ConsumerState<_McuMasterStrip> {
   final ValueNotifier<int?> _liveMasterRaw = ValueNotifier<int?>(null);
   final ValueNotifier<bool> _masterTouched = ValueNotifier<bool>(false);
 
@@ -1089,13 +1338,32 @@ class _McuMasterStripState extends State<_McuMasterStrip> {
 
   @override
   Widget build(BuildContext context) {
+    final isOmc =
+        ref.watch(effectiveSurfaceProtocolProvider) ==
+        SurfaceProtocol.openHostProtocol;
+    final masterStrip = isOmc
+        ? ref.watch(sharedMixerStripProvider(8)).value
+        : null;
+    final masterLabel =
+        isOmc && masterStrip != null && masterStrip.title.isNotEmpty
+        ? masterStrip.title.toUpperCase()
+        : 'STEREO OUT';
+    final accentColor = isOmc && masterStrip?.colorRgba != null
+        ? Color(masterStrip!.colorRgba!)
+        : null;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Container(
           height: 44,
           padding: const EdgeInsets.symmetric(horizontal: 4),
-          color: _McuColors.headerBg,
+          decoration: BoxDecoration(
+            color: _McuColors.headerBg,
+            border: accentColor != null
+                ? Border(top: BorderSide(color: accentColor, width: 3))
+                : null,
+          ),
           alignment: Alignment.center,
           child: const Text(
             'MASTER',
@@ -1120,14 +1388,18 @@ class _McuMasterStripState extends State<_McuMasterStrip> {
                 painter: _StereoOutIconPainter(),
               ),
               const SizedBox(height: 8),
-              const Text(
-                'STEREO OUT',
-                maxLines: 1,
-                style: TextStyle(
-                  fontSize: 9.5,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.8,
-                  color: _McuColors.secondaryFg,
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Text(
+                  masterLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.8,
+                    color: _McuColors.secondaryFg,
+                  ),
                 ),
               ),
             ],
@@ -1136,6 +1408,12 @@ class _McuMasterStripState extends State<_McuMasterStrip> {
         _McuDbReadout(
           rawListenable: _liveMasterRaw,
           touchedListenable: _masterTouched,
+          exactDisplayText:
+              isOmc &&
+                  masterStrip != null &&
+                  masterStrip.volume.display.isNotEmpty
+              ? masterStrip.volume.display
+              : null,
         ),
         Expanded(
           child: Container(
@@ -1147,6 +1425,14 @@ class _McuMasterStripState extends State<_McuMasterStrip> {
             ),
             child: Stack(
               children: [
+                if (isOmc)
+                  Positioned.fill(
+                    child: McuMeterBar(
+                      strip: 8,
+                      embeddedMode: true,
+                      isActive: widget.isActive,
+                    ),
+                  ),
                 const Positioned.fill(child: _UnityHairline()),
                 Positioned.fill(
                   child: McuLineFader(
@@ -1161,6 +1447,86 @@ class _McuMasterStripState extends State<_McuMasterStrip> {
               ],
             ),
           ),
+        ),
+      ],
+    );
+  }
+}
+
+class _OmcExtendedStripRow extends ConsumerWidget {
+  const _OmcExtendedStripRow({
+    required this.strip,
+    required this.enabled,
+    required this.read,
+    required this.write,
+    required this.editor,
+    required this.instrument,
+  });
+
+  final int strip;
+  final bool enabled;
+  final MixerParameterState read;
+  final MixerParameterState write;
+  final MixerParameterState editor;
+  final MixerParameterState instrument;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    Widget badge(
+      String label,
+      MixerParameterState param,
+      Color activeColor,
+      SurfaceStripButton? button,
+    ) {
+      final supported = param.isAvailable;
+      final active = supported && param.boolValue;
+      return Expanded(
+        child: GestureDetector(
+          onTap: enabled && supported && button != null
+              ? () => ref
+                    .read(midiServiceProvider)
+                    .sendSurfaceStripButton(strip, button, pressed: true)
+              : null,
+          behavior: HitTestBehavior.opaque,
+          child: Container(
+            height: 20,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: active
+                  ? activeColor.withValues(alpha: 0.20)
+                  : _McuColors.tileOffBg,
+              border: Border(
+                top: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
+                right: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
+              ),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 9.5,
+                fontWeight: FontWeight.w700,
+                color: !supported
+                    ? _McuColors.secondaryFg.withValues(alpha: 0.25)
+                    : active
+                    ? activeColor
+                    : _McuColors.secondaryFg,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        badge('R', read, const Color(0xFF66BB6A), null),
+        badge('W', write, _McuColors.recordRed, null),
+        badge('e', editor, _McuColors.controlBlue, SurfaceStripButton.editor),
+        badge(
+          'I',
+          instrument,
+          const Color(0xFFE9C46A),
+          SurfaceStripButton.instrument,
         ),
       ],
     );
@@ -1203,12 +1569,16 @@ class _McuDbReadout extends StatelessWidget {
     required this.touchedListenable,
     this.meterLevelListenable,
     this.peakAlertListenable,
+    this.exactDisplayText,
+    this.onClipResetTap,
   });
 
   final ValueListenable<int?> rawListenable;
   final ValueListenable<bool> touchedListenable;
   final ValueListenable<int>? meterLevelListenable;
   final ValueListenable<bool>? peakAlertListenable;
+  final String? exactDisplayText;
+  final VoidCallback? onClipResetTap;
 
   @override
   Widget build(BuildContext context) {
@@ -1219,62 +1589,68 @@ class _McuDbReadout extends StatelessWidget {
       ?peakAlertListenable,
     ]);
     return RepaintBoundary(
-      child: Container(
-        height: 36,
-        color: _McuColors.dbBg,
-        padding: const EdgeInsets.symmetric(horizontal: 2),
-        alignment: Alignment.center,
-        child: ListenableBuilder(
-          listenable: merged,
-          builder: (context, _) {
-            final touched = touchedListenable.value;
-            final raw = rawListenable.value;
-            final meterLevel = meterLevelListenable?.value ?? 0;
-            final isPeakAlert = peakAlertListenable?.value ?? false;
+      child: GestureDetector(
+        onTap: (peakAlertListenable?.value ?? false) ? onClipResetTap : null,
+        behavior: HitTestBehavior.opaque,
+        child: Container(
+          height: 36,
+          color: _McuColors.dbBg,
+          padding: const EdgeInsets.symmetric(horizontal: 2),
+          alignment: Alignment.center,
+          child: ListenableBuilder(
+            listenable: merged,
+            builder: (context, _) {
+              final touched = touchedListenable.value;
+              final raw = rawListenable.value;
+              final meterLevel = meterLevelListenable?.value ?? 0;
+              final isPeakAlert = peakAlertListenable?.value ?? false;
 
-            final String text;
-            final Color targetColor;
-            final Duration duration;
-            if (touched) {
-              text = raw == null
-                  ? '—'
-                  : ControlValueFormatter.formatMcuDb(raw / 16383.0);
-              targetColor = _McuColors.controlBlue;
-              duration = Duration.zero;
-            } else if (isPeakAlert) {
-              text = ControlValueFormatter.formatMcuMeterDb(
-                meterLevel,
-                overload: true,
-              );
-              targetColor = _McuColors.recordRed;
-              duration = Duration.zero;
-            } else if (meterLevel > 0) {
-              text = ControlValueFormatter.formatMcuMeterDb(meterLevel);
-              targetColor = _McuColors.neutralFg;
-              duration = const Duration(milliseconds: 500);
-            } else {
-              text = raw == null
-                  ? '—'
-                  : ControlValueFormatter.formatMcuDb(raw / 16383.0);
-              targetColor = _McuColors.neutralFg;
-              duration = const Duration(milliseconds: 500);
-            }
+              final String text;
+              final Color targetColor;
+              final Duration duration;
+              if (touched) {
+                text = raw == null
+                    ? '—'
+                    : ControlValueFormatter.formatMcuDb(raw / 16383.0);
+                targetColor = _McuColors.controlBlue;
+                duration = Duration.zero;
+              } else if (isPeakAlert) {
+                text = ControlValueFormatter.formatMcuMeterDb(
+                  meterLevel,
+                  overload: true,
+                );
+                targetColor = _McuColors.recordRed;
+                duration = Duration.zero;
+              } else if (meterLevel > 0) {
+                text = ControlValueFormatter.formatMcuMeterDb(meterLevel);
+                targetColor = _McuColors.neutralFg;
+                duration = const Duration(milliseconds: 500);
+              } else {
+                text =
+                    exactDisplayText ??
+                    (raw == null
+                        ? '—'
+                        : ControlValueFormatter.formatMcuDb(raw / 16383.0));
+                targetColor = _McuColors.neutralFg;
+                duration = const Duration(milliseconds: 500);
+              }
 
-            return FittedBox(
-              fit: BoxFit.scaleDown,
-              child: AnimatedDefaultTextStyle(
-                duration: duration,
-                curve: Curves.easeOut,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                  color: targetColor,
+              return FittedBox(
+                fit: BoxFit.scaleDown,
+                child: AnimatedDefaultTextStyle(
+                  duration: duration,
+                  curve: Curves.easeOut,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    color: targetColor,
+                  ),
+                  child: Text(text, maxLines: 1),
                 ),
-                child: Text(text, maxLines: 1),
-              ),
-            );
-          },
+              );
+            },
+          ),
         ),
       ),
     );
@@ -1545,16 +1921,33 @@ class _McuLineFaderState extends ConsumerState<McuLineFader>
 
   @override
   Widget build(BuildContext context) {
-    ref.listen<AsyncValue<int?>>(mcuFaderProvider(widget.strip), (_, next) {
-      if (_activePointerId != null || widget.freezeDisplay) return;
-      if (next is AsyncData<int?>) {
-        final raw = next.value;
+    final isOmc =
+        ref.watch(effectiveSurfaceProtocolProvider) ==
+        SurfaceProtocol.openHostProtocol;
+    if (isOmc) {
+      ref.listen(sharedMixerStripProvider(widget.strip), (_, next) {
+        if (_activePointerId != null || widget.freezeDisplay) return;
+        final volume = next.value?.volume;
+        final raw = volume != null && volume.isAvailable
+            ? volume.value14
+            : null;
         _normalizedNotifier.value = raw == null
             ? null
             : (raw / 16383).clamp(0.0, 1.0);
         widget.rawValueNotifier.value = raw;
-      }
-    });
+      });
+    } else {
+      ref.listen<AsyncValue<int?>>(mcuFaderProvider(widget.strip), (_, next) {
+        if (_activePointerId != null || widget.freezeDisplay) return;
+        if (next is AsyncData<int?>) {
+          final raw = next.value;
+          _normalizedNotifier.value = raw == null
+              ? null
+              : (raw / 16383).clamp(0.0, 1.0);
+          widget.rawValueNotifier.value = raw;
+        }
+      });
+    }
 
     ref.listen<AsyncValue<bool>>(mcuRouteActiveProvider, (_, next) {
       if (next.value == false) {

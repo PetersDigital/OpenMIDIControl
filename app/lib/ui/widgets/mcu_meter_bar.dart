@@ -8,9 +8,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/lifecycle/app_lifecycle_manager.dart';
+import '../../core/models/midi_route_bindings.dart';
 import '../../core/protocol/mcu/mcu_meter_state.dart';
 import '../midi_service.dart';
-import '../midi_settings_state.dart' show mcuMeterProvider;
+import '../midi_settings_state.dart'
+    show
+        effectiveSurfaceProtocolProvider,
+        mcuMeterProvider,
+        sharedMixerStripProvider;
 
 /// Leaf-scoped 12-segment vertical MCU meter with latched overload indicator.
 class McuMeterBar extends ConsumerStatefulWidget {
@@ -116,24 +121,69 @@ class _McuMeterBarState extends ConsumerState<McuMeterBar>
     }
   }
 
+  McuMeterState? _readActiveMeter(
+    MidiService service,
+    SurfaceProtocol? protocol,
+  ) {
+    if (protocol == SurfaceProtocol.openHostProtocol) {
+      final shared = service.sharedMixerState.stripAt(widget.strip).meter;
+      if (!shared.isAvailable) return null;
+      return McuMeterState(
+        strip: widget.strip,
+        level: (shared.level * McuMeterState.maxLevel).round().clamp(
+          0,
+          McuMeterState.maxLevel,
+        ),
+        aboveRange: shared.aboveRange,
+        overload: shared.overload,
+        updatedAtMs: shared.updatedAtMs,
+      );
+    }
+    return service.mcuMeterState(widget.strip);
+  }
+
   @override
   Widget build(BuildContext context) {
     final lifecycle = ref.watch(appLifecycleStateProvider);
+    final protocol = ref.watch(effectiveSurfaceProtocolProvider);
 
-    ref.listen<AsyncValue<McuMeterState?>>(mcuMeterProvider(widget.strip), (
-      _,
-      next,
-    ) {
-      final meter = next.value;
-      final nextOverload = meter?.overload ?? false;
-      if (nextOverload != _overload && mounted) {
-        setState(() => _overload = nextOverload);
-      }
-      _syncTicker(meter, ref.read(appLifecycleStateProvider));
-    });
+    if (protocol == SurfaceProtocol.openHostProtocol) {
+      ref.listen(sharedMixerStripProvider(widget.strip), (_, next) {
+        final shared = next.value?.meter;
+        final meter = shared != null && shared.isAvailable
+            ? McuMeterState(
+                strip: widget.strip,
+                level: (shared.level * McuMeterState.maxLevel).round().clamp(
+                  0,
+                  McuMeterState.maxLevel,
+                ),
+                aboveRange: shared.aboveRange,
+                overload: shared.overload,
+                updatedAtMs: shared.updatedAtMs,
+              )
+            : null;
+        final nextOverload = meter?.overload ?? false;
+        if (nextOverload != _overload && mounted) {
+          setState(() => _overload = nextOverload);
+        }
+        _syncTicker(meter, ref.read(appLifecycleStateProvider));
+      });
+    } else {
+      ref.listen<AsyncValue<McuMeterState?>>(mcuMeterProvider(widget.strip), (
+        _,
+        next,
+      ) {
+        final meter = next.value;
+        final nextOverload = meter?.overload ?? false;
+        if (nextOverload != _overload && mounted) {
+          setState(() => _overload = nextOverload);
+        }
+        _syncTicker(meter, ref.read(appLifecycleStateProvider));
+      });
+    }
 
     _syncTicker(
-      ref.read(midiServiceProvider).mcuMeterState(widget.strip),
+      _readActiveMeter(ref.read(midiServiceProvider), protocol),
       lifecycle,
     );
 

@@ -93,6 +93,24 @@ final class OmcHostMixerAdapter {
           );
         } else if (envelope.payload case OmcBankStatePayload()) {
           _applyBank(envelope.payload as OmcBankStatePayload, nowMs: nowMs);
+        } else if (envelope.payload case OmcParameterStatePayload()) {
+          final p = envelope.payload as OmcParameterStatePayload;
+          _state = _state
+              .replaceParameter(
+                p.domain,
+                p.slot,
+                p.paramIndex,
+                MixerParameterState(
+                  availability: _mapAvailability(p.availability),
+                  value14: p.value14.clamp(0, 16383),
+                  boolValue: p.value14 >= 8192,
+                  label: p.label,
+                  display: p.display,
+                  units: p.units,
+                  updatedAtMs: nowMs,
+                ),
+              )
+              .copyWith(revision: p.revision, updatedAtMs: nowMs);
         }
       case OmcHostAckReceived():
       case OmcHostNackReceived():
@@ -127,12 +145,30 @@ final class OmcHostMixerAdapter {
       return _mapStrip(raw, snapshot.sessionId, nowMs);
     });
 
+    final nextParams = <MixerParameterKey, MixerParameterState>{};
+    for (final p in snapshot.parameters) {
+      nextParams[(
+        domain: p.domain,
+        slot: p.slot,
+        paramIndex: p.paramIndex,
+      )] = MixerParameterState(
+        availability: _mapAvailability(p.availability),
+        value14: p.value14,
+        boolValue: p.value14 >= 8192,
+        label: p.label,
+        display: p.display,
+        units: p.units,
+        updatedAtMs: nowMs,
+      );
+    }
+
     var next = _state.copyWith(
       session: _state.session.copyWith(
         status: MixerSessionStatus.ready,
         sessionId: snapshot.sessionId,
       ),
       strips: strips,
+      parameters: nextParams,
       revision: snapshot.revision,
       updatedAtMs: nowMs,
     );
@@ -207,13 +243,17 @@ final class OmcHostMixerAdapter {
       case OmcHostFaderFeedback(:final strip, :final value14):
         if (strip < 0 || strip >= MixerState.totalSlots) return _state;
         final current = _state.stripAt(strip);
+        final clamped = value14.clamp(0, 16383);
         _state = _state
             .replaceStrip(
               strip,
               current.copyWith(
                 volume: current.volume.copyWith(
                   availability: MixerAvailability.available,
-                  value14: value14.clamp(0, 16383),
+                  value14: clamped,
+                  display: clamped != current.volume.value14
+                      ? ''
+                      : current.volume.display,
                   updatedAtMs: nowMs,
                 ),
                 updatedAtMs: nowMs,
@@ -225,13 +265,17 @@ final class OmcHostMixerAdapter {
       case OmcHostPanFeedback(:final strip, :final value14):
         if (strip < 0 || strip >= MixerState.totalSlots) return _state;
         final current = _state.stripAt(strip);
+        final clamped = value14.clamp(0, 16383);
         _state = _state
             .replaceStrip(
               strip,
               current.copyWith(
                 pan: current.pan.copyWith(
                   availability: MixerAvailability.available,
-                  value14: value14.clamp(0, 16383),
+                  value14: clamped,
+                  display: clamped != current.pan.value14
+                      ? ''
+                      : current.pan.display,
                   updatedAtMs: nowMs,
                 ),
                 updatedAtMs: nowMs,
@@ -243,6 +287,29 @@ final class OmcHostMixerAdapter {
   }
 
   MixerState applyDelta(OmcDeltaPayload delta, {int nowMs = 0}) {
+    if (delta.kind == OmcHostDeltaKind.parameter) {
+      final domain = OmcHostDomain.fromId((delta.slot >>> 4) & 0x0F);
+      final slotIdx = delta.slot & 0x0F;
+      if (domain == null) return _state;
+      final existing = _state.parameterAt(domain, slotIdx, delta.fieldOrParam);
+      final availability = _mapAvailability(delta.availability);
+      _state = _state
+          .replaceParameter(
+            domain,
+            slotIdx,
+            delta.fieldOrParam,
+            existing.copyWith(
+              availability: availability,
+              value14: delta.value14,
+              boolValue: delta.value14 >= 8192,
+              display: delta.text,
+              units: delta.units,
+              updatedAtMs: nowMs,
+            ),
+          )
+          .copyWith(revision: delta.revision, updatedAtMs: nowMs);
+      return _state;
+    }
     if (delta.kind != OmcHostDeltaKind.stripField ||
         delta.slot < 0 ||
         delta.slot >= MixerState.totalSlots) {
@@ -250,6 +317,13 @@ final class OmcHostMixerAdapter {
     }
     final strip = _state.stripAt(delta.slot);
     final availability = _mapAvailability(delta.availability);
+    MixerParameterState boolParam(MixerParameterState existing) =>
+        existing.copyWith(
+          availability: availability,
+          value14: delta.value14,
+          boolValue: delta.value14 != 0,
+          updatedAtMs: nowMs,
+        );
     final updated = switch (delta.fieldOrParam) {
       0 => strip.copyWith(
         volume: strip.volume.copyWith(
@@ -271,11 +345,40 @@ final class OmcHostMixerAdapter {
         ),
         updatedAtMs: nowMs,
       ),
+      2 => strip.copyWith(mute: boolParam(strip.mute), updatedAtMs: nowMs),
+      3 => strip.copyWith(solo: boolParam(strip.solo), updatedAtMs: nowMs),
+      4 => strip.copyWith(
+        recordEnable: boolParam(strip.recordEnable),
+        updatedAtMs: nowMs,
+      ),
+      5 => strip.copyWith(
+        monitor: boolParam(strip.monitor),
+        updatedAtMs: nowMs,
+      ),
+      6 => strip.copyWith(listen: boolParam(strip.listen), updatedAtMs: nowMs),
+      7 => strip.copyWith(
+        selected: boolParam(strip.selected),
+        updatedAtMs: nowMs,
+      ),
+      8 => strip.copyWith(
+        automationRead: boolParam(strip.automationRead),
+        updatedAtMs: nowMs,
+      ),
+      9 => strip.copyWith(
+        automationWrite: boolParam(strip.automationWrite),
+        updatedAtMs: nowMs,
+      ),
       _ => strip,
     };
+    final nextBank = delta.fieldOrParam == 7 && delta.value14 != 0
+        ? _state.bank.copyWith(
+            selectedSlot: delta.slot,
+            selectedTrackId: updated.trackId,
+          )
+        : null;
     _state = _state
         .replaceStrip(delta.slot, updated)
-        .copyWith(revision: delta.revision, updatedAtMs: nowMs);
+        .copyWith(bank: nextBank, revision: delta.revision, updatedAtMs: nowMs);
     return _state;
   }
 
