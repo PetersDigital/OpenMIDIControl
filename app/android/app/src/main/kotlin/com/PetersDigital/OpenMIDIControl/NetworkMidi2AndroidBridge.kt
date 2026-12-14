@@ -164,7 +164,9 @@ internal class NetworkMidi2AndroidBridge(
     private fun startSessionService() {
         if (!foreground || sessionNetwork == null || foregroundServiceStarted) return
         try {
-            appContext.startForegroundService(Intent(appContext, NetworkMidi2ForegroundService::class.java))
+            val intent = Intent(appContext, NetworkMidi2ForegroundService::class.java)
+                .setAction(NetworkMidi2ForegroundService.ACTION_START)
+            appContext.startForegroundService(intent)
             foregroundServiceStarted = true
         } catch (error: RuntimeException) {
             emit(mapOf("type" to "error", "operation" to "sessionService", "detail" to error.message))
@@ -176,7 +178,13 @@ internal class NetworkMidi2AndroidBridge(
         releaseScreenWakeLock()
         if (!foregroundServiceStarted) return
         foregroundServiceStarted = false
-        appContext.stopService(Intent(appContext, NetworkMidi2ForegroundService::class.java))
+        try {
+            val intent = Intent(appContext, NetworkMidi2ForegroundService::class.java)
+                .setAction(NetworkMidi2ForegroundService.ACTION_STOP)
+            appContext.startService(intent)
+        } catch (_: RuntimeException) {
+            // App may already be backgrounded/idle; onCreate() still promotes foreground before stopping if needed.
+        }
     }
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {

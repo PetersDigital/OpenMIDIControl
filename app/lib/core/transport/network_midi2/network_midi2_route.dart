@@ -188,10 +188,16 @@ final class NetworkMidi2Route extends MidiPortBackend {
     final type = event.messageType;
     final second = type == 4 ? event.umpWord1 : null;
     if (type != 2 && (type != 4 || second == null)) return false;
+    final isFramingCc =
+        (event.channel == 14 || event.channel == 15) &&
+        event.status == 0xb0 &&
+        event.data1 >= 102 &&
+        event.data1 <= 119;
     final flags =
         (event.isFinal ? NetworkMidi2Batch.finalValue : 0) |
         (momentary ? NetworkMidi2Batch.momentaryCc : 0) |
-        (!momentary &&
+        (!isFramingCc &&
+                !momentary &&
                 (event.status == 0xe0 || event.status == 0xb0) &&
                 !event.acceptFeedback
             ? NetworkMidi2Batch.continuous
