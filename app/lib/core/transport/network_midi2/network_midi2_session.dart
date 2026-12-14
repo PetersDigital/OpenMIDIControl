@@ -51,7 +51,7 @@ final class NetworkMidi2Session {
   final void Function(Uint32List) onUmpWords;
   final void Function()? onReset;
   final NetworkMidi2Command _identity;
-  static const _slots = 64;
+  static const _slots = 512;
   static const _mask = 0xffff;
   static const _slotMask = _slots - 1;
   static const _inviteRetryMs = 1000;

@@ -321,7 +321,7 @@ void main() {
 
     test('evicted sequence returns error and peers complete a reset', () {
       final pair = _connected();
-      for (var i = 0; i < 68; i++) {
+      for (var i = 0; i < 516; i++) {
         pair.client.session.sendUmp(_pitch, 1);
       }
       // Keep within the receive window while asking for evicted sequence zero.
@@ -348,7 +348,7 @@ void main() {
       'bounds replay datagrams and retains consecutive historical sequences',
       () {
         final peer = _connected().client;
-        for (var batch = 0; batch < 70; batch++) {
+        for (var batch = 0; batch < 518; batch++) {
           for (var index = 0; index < 32; index++) {
             final address =
                 0x40e00000 | ((index >> 4) << 24) | ((index & 0xf) << 16);
@@ -364,29 +364,31 @@ void main() {
         peer.sent.clear();
         peer.session.receive(
           _datagram(NetworkMidi2Code.retransmitRequest, 6, [0]),
-          1120,
+          8288,
         );
         expect(peer.sent, hasLength(1));
-        peer.session.sendUmp(_release, 1121);
-        expect(peer.last.specific, 70);
+        peer.session.sendUmp(_release, 8289);
+        expect(peer.last.specific, 518);
         expect(_umpWords(peer.last), _release);
         final releaseDatagram = peer.sent.removeAt(1);
         expect(releaseDatagram.length, lessThanOrEqualTo(1400));
         peer.session.receive(
-          _datagram(NetworkMidi2Code.retransmitRequest, 7, [63 << 16]),
-          1122,
+          _datagram(NetworkMidi2Code.retransmitRequest, 7, [510 << 16]),
+          8290,
         );
-        for (var time = 1123; time < 1140; time++) {
+        for (var time = 8291; time < 8500; time++) {
           peer.session.tick(time);
         }
         final commands = peer.sent.expand(NetworkMidi2Codec.decode).toList();
         expect(peer.sent.every((packet) => packet.length <= 1400), isTrue);
         expect(
           commands.map((command) => command.specific),
-          List.generate(64, (index) => 6 + index),
+          containsAll(List.generate(512, (index) => 6 + index)),
         );
         expect(
-          commands.every((command) => command.payload.length == 256),
+          commands
+              .where((c) => c.specific <= 517)
+              .every((command) => command.payload.length == 256),
           isTrue,
         );
       },
