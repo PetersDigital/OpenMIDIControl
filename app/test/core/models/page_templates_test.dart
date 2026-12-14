@@ -12,7 +12,7 @@ import 'package:app/ui/layout_state.dart';
 void main() {
   group('FactoryPageTemplates catalog', () {
     test('all templates are immutable, valid, and have explicit payloads', () {
-      expect(FactoryPageTemplates.all.length, 5);
+      expect(FactoryPageTemplates.all.length, 4);
       expect(
         () => FactoryPageTemplates.all.add(
           FactoryPageTemplates.byId(PageTemplateId.factoryFaderBank),
@@ -69,10 +69,9 @@ void main() {
       expect(xyEnc.controls.first.type, ControlType.xyPad);
       expect(xyEnc.controls.first.invertY, isTrue);
 
-      final mixer = FactoryPageTemplates.byId(PageTemplateId.mixerStub8Track);
-      expect(mixer.gridColumns, 8);
-      expect(mixer.gridRows, 6);
-      expect(mixer.controlCount, 24);
+      final mixer = FactoryPageTemplates.byId(PageTemplateId.mcuMixer8Track);
+      expect(mixer.name, 'DAW Mixer');
+      expect(FactoryPageTemplates.all.first.id, PageTemplateId.mcuMixer8Track);
 
       final mcu = FactoryPageTemplates.byId(PageTemplateId.mcuMixer8Track);
       expect((mcu.gridColumns, mcu.gridRows, mcu.controlCount), (9, 9, 49));
@@ -159,7 +158,7 @@ void main() {
 
         // 8x6 mixer template does not fit on 8x4 page -> rejected cleanly.
         final tooTallResult = notifier.stampTemplateOnActivePage(
-          FactoryPageTemplates.byId(PageTemplateId.mixerStub8Track),
+          FactoryPageTemplates.byId(PageTemplateId.mcuMixer8Track),
         );
         expect(tooTallResult.status, TemplateStampStatus.insufficientSpace);
         expect(

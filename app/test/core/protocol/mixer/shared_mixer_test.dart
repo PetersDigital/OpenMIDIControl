@@ -628,5 +628,232 @@ void main() {
         }
       },
     );
+
+    test(
+      'applyDelta updates strip flag fields 2..11 and bank.selectedSlot',
+      () {
+        final adapter = OmcHostMixerAdapter();
+        final stager = OmcHostSnapshotStager();
+        final begin = OmcHostEnvelope(
+          sessionId: 1,
+          sequence: 1,
+          payload: const OmcSnapshotBeginPayload(
+            revision: 1,
+            stripCount: 8,
+            scopeFlags: OmcHostSnapshotScope.all,
+          ),
+        );
+        final strip = OmcHostEnvelope(
+          sessionId: 1,
+          sequence: 2,
+          payload: const OmcStripStatePayload(
+            revision: 1,
+            slot: 2,
+            present: true,
+            channelType: OmcHostChannelType.audio,
+            mixerIndex: 2,
+            availabilityMask: 0x0FFF,
+            flags: 0,
+            colorRgba: 0xFF112233,
+            trackId: 'trk-2',
+            title: 'Bass',
+            volume14: 12000,
+            volumeDisplay: '-2.0',
+            pan14: 8192,
+            panDisplay: 'C',
+          ),
+        );
+        final end = OmcHostEnvelope(
+          sessionId: 1,
+          sequence: 3,
+          payload: const OmcSnapshotEndPayload(revision: 1, itemCount: 1),
+        );
+        stager.consume(begin);
+        stager.consume(strip);
+        final committed = stager.consume(end)!;
+        adapter.applySnapshot(committed, nowMs: 10);
+
+        for (var field = 2; field <= 11; field++) {
+          adapter.applyDelta(
+            OmcDeltaPayload(
+              revision: field,
+              kind: OmcHostDeltaKind.stripField,
+              slot: 2,
+              fieldOrParam: field,
+              availability: OmcHostValueAvailability.available,
+              value14: 16383,
+              text: '',
+              units: '',
+            ),
+            nowMs: 20 + field,
+          );
+        }
+
+        final updated = adapter.state.stripAt(2);
+        expect(updated.mute.boolValue, isTrue);
+        expect(updated.solo.boolValue, isTrue);
+        expect(updated.recordEnable.boolValue, isTrue);
+        expect(updated.monitor.boolValue, isTrue);
+        expect(updated.listen.boolValue, isTrue);
+        expect(updated.selected.boolValue, isTrue);
+        expect(updated.automationRead.boolValue, isTrue);
+        expect(updated.automationWrite.boolValue, isTrue);
+        expect(updated.editorOpen.boolValue, isTrue);
+        expect(updated.instrumentOpen.boolValue, isTrue);
+        expect(adapter.state.bank.selectedSlot, 2);
+        expect(adapter.state.bank.selectedTrackId, 'trk-2');
+      },
+    );
+
+    test(
+      'OmcHostFaderFeedback and OmcHostPanFeedback clear stale display on move',
+      () {
+        final adapter = OmcHostMixerAdapter();
+        final stager = OmcHostSnapshotStager();
+        stager.consume(
+          OmcHostEnvelope(
+            sessionId: 1,
+            sequence: 1,
+            payload: const OmcSnapshotBeginPayload(
+              revision: 1,
+              stripCount: 8,
+              scopeFlags: OmcHostSnapshotScope.all,
+            ),
+          ),
+        );
+        stager.consume(
+          OmcHostEnvelope(
+            sessionId: 1,
+            sequence: 2,
+            payload: const OmcStripStatePayload(
+              revision: 1,
+              slot: 0,
+              present: true,
+              channelType: OmcHostChannelType.audio,
+              mixerIndex: 0,
+              availabilityMask: 0x0FFF,
+              flags: 0,
+              colorRgba: 0xFF112233,
+              trackId: 'trk-0',
+              title: 'Vox',
+              volume14: 10000,
+              volumeDisplay: '-4.2',
+              pan14: 8192,
+              panDisplay: 'C',
+            ),
+          ),
+        );
+        final committed = stager.consume(
+          OmcHostEnvelope(
+            sessionId: 1,
+            sequence: 3,
+            payload: const OmcSnapshotEndPayload(revision: 1, itemCount: 1),
+          ),
+        )!;
+        adapter.applySnapshot(committed, nowMs: 10);
+
+        // Same value preserves existing display.
+        adapter.applyRouterFeedback(
+          const OmcHostFaderFeedback(strip: 0, value14: 10000),
+          nowMs: 20,
+        );
+        expect(adapter.state.stripAt(0).volume.display, '-4.2');
+
+        // Changed value clears stale pre-sweep display.
+        adapter.applyRouterFeedback(
+          const OmcHostFaderFeedback(strip: 0, value14: 12000),
+          nowMs: 30,
+        );
+        expect(adapter.state.stripAt(0).volume.display, isEmpty);
+
+        adapter.applyRouterFeedback(
+          const OmcHostPanFeedback(strip: 0, value14: 8192),
+          nowMs: 40,
+        );
+        expect(adapter.state.stripAt(0).pan.display, 'C');
+
+        adapter.applyRouterFeedback(
+          const OmcHostPanFeedback(strip: 0, value14: 10000),
+          nowMs: 50,
+        );
+        expect(adapter.state.stripAt(0).pan.display, isEmpty);
+      },
+    );
+
+    test(
+      'scoped mixer|transport snapshot preserves existing QC, EQ, and Sends',
+      () {
+        final adapter = OmcHostMixerAdapter();
+        final stager = OmcHostSnapshotStager();
+
+        // Initial full snapshot with QC parameter.
+        stager.consume(
+          OmcHostEnvelope(
+            sessionId: 1,
+            sequence: 1,
+            payload: const OmcSnapshotBeginPayload(
+              revision: 1,
+              stripCount: 8,
+              scopeFlags: OmcHostSnapshotScope.all,
+            ),
+          ),
+        );
+        stager.consume(
+          OmcHostEnvelope(
+            sessionId: 1,
+            sequence: 2,
+            payload: const OmcParameterStatePayload(
+              revision: 1,
+              domain: OmcHostDomain.quickControl,
+              slot: 0,
+              paramIndex: 0,
+              availability: OmcHostValueAvailability.available,
+              value14: 9000,
+              label: 'Cutoff',
+              display: '1.2 kHz',
+              units: 'Hz',
+            ),
+          ),
+        );
+        final full = stager.consume(
+          OmcHostEnvelope(
+            sessionId: 1,
+            sequence: 3,
+            payload: const OmcSnapshotEndPayload(revision: 1, itemCount: 1),
+          ),
+        )!;
+        adapter.applySnapshot(full, nowMs: 10);
+        expect(
+          adapter.state.parameterAt(OmcHostDomain.quickControl, 0, 0).label,
+          'Cutoff',
+        );
+
+        // Scoped bank snapshot (mixer | transport) omits extended parameters.
+        stager.consume(
+          OmcHostEnvelope(
+            sessionId: 1,
+            sequence: 4,
+            payload: const OmcSnapshotBeginPayload(
+              revision: 2,
+              stripCount: 8,
+              scopeFlags:
+                  OmcHostSnapshotScope.mixer | OmcHostSnapshotScope.transport,
+            ),
+          ),
+        );
+        final scoped = stager.consume(
+          OmcHostEnvelope(
+            sessionId: 1,
+            sequence: 5,
+            payload: const OmcSnapshotEndPayload(revision: 2, itemCount: 0),
+          ),
+        )!;
+        adapter.applySnapshot(scoped, nowMs: 20);
+        expect(
+          adapter.state.parameterAt(OmcHostDomain.quickControl, 0, 0).label,
+          'Cutoff',
+        );
+      },
+    );
   });
 }

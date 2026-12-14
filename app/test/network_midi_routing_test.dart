@@ -212,6 +212,10 @@ void main() {
   test(
     'network and USB isolate overlapping input and output MIDI addresses',
     () async {
+      await service.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
       await service.setRouteBindings((
         generic: GenericMidiRoute.wired,
         surface: McuSurfaceRoute.network,
@@ -272,6 +276,10 @@ void main() {
   test(
     'new network generation restores held touches and rejects old owners',
     () async {
+      await service.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
       await service.setRouteBindings((
         generic: GenericMidiRoute.wired,
         surface: McuSurfaceRoute.network,

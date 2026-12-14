@@ -46,6 +46,10 @@ void main() {
             },
           );
       final service = MidiService(useBackgroundWorker: false);
+      await service.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
       addTearDown(service.dispose);
       final container = ProviderContainer(
         overrides: [midiServiceProvider.overrideWithValue(service)],
@@ -73,6 +77,10 @@ void main() {
         MidiRouteBindingsNotifier.legacyStorageKey: 'auto',
       });
       final service = MidiService(useBackgroundWorker: false);
+      await service.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
       addTearDown(service.dispose);
       final container = ProviderContainer(
         overrides: [midiServiceProvider.overrideWithValue(service)],

@@ -550,4 +550,25 @@ void main() {
       isTrue,
     );
   });
+
+  test('OmcHostLaneFrameNacked triggers immediate retry before backoff', () {
+    final coordinator = OmcHostCoordinator();
+    coordinator.onRouteEstablished(
+      sourceId: 'net:peer-1',
+      routeGeneration: 1,
+      nowMs: 100,
+    );
+    coordinator.takeOutboundEvents();
+
+    // Link-layer NACK on control lane retries immediately without waiting for poll().
+    coordinator.handleLaneEvent(
+      const OmcHostLaneFrameNacked(
+        0,
+        channel: OmcHostCcConstants.controlChannel,
+      ),
+      nowMs: 110,
+    );
+    final retryOut = _decodeOutboundEnvelopes(coordinator.takeOutboundEvents());
+    expect(retryOut.map((e) => e.type), [OmcHostMessageType.hello]);
+  });
 }

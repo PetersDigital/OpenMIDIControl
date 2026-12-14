@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:app/core/models/midi_event.dart';
+import 'package:app/core/models/midi_route_bindings.dart';
 import 'package:app/core/models/action_payload.dart';
 import 'package:app/core/protocol/mcu/mcu_codec.dart';
 import 'package:app/ui/midi_service.dart';
@@ -38,6 +39,14 @@ void main() {
         messenger.setMockMethodCallHandler(midi, null);
       });
       final service = MidiService(useBackgroundWorker: false);
+      await service.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await service.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
       addTearDown(service.dispose);
       Future<void> tick() => Future<void>.delayed(Duration.zero);
 
@@ -88,6 +97,14 @@ void main() {
         messenger.setMockMethodCallHandler(midi, null);
       });
       final service = MidiService(useBackgroundWorker: false);
+      await service.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await service.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
       addTearDown(service.dispose);
       const disconnected = McuSessionStatus.disconnected;
       const waiting = McuSessionStatus.awaitingFeedback;
@@ -182,6 +199,14 @@ void main() {
           messenger.setMockStreamHandler(events, null);
         });
         final service = MidiService(useBackgroundWorker: false);
+        await service.setSurfaceProtocolBindings((
+          wired: SurfaceProtocol.mackieControl,
+          network: SurfaceProtocol.mackieControl,
+        ));
+        await service.setRouteBindings((
+          generic: GenericMidiRoute.wired,
+          surface: McuSurfaceRoute.disabled,
+        ));
         addTearDown(service.dispose);
         final generation = await service.getMidiOutputGeneration();
         final inquiry = Uint8List.fromList([0x7e, 0x7f, 6, 1]);
@@ -248,6 +273,14 @@ void main() {
           messenger.setMockStreamHandler(eventsChannel, null);
         });
         final service = MidiService(useBackgroundWorker: false);
+        await service.setSurfaceProtocolBindings((
+          wired: SurfaceProtocol.mackieControl,
+          network: SurfaceProtocol.mackieControl,
+        ));
+        await service.setRouteBindings((
+          generic: GenericMidiRoute.wired,
+          surface: McuSurfaceRoute.disabled,
+        ));
         addTearDown(service.dispose);
         final captured = service.sysEx7Frames.take(2).toList();
         final voice = service.midiEventsStream.first;
@@ -311,6 +344,14 @@ void main() {
           messenger.setMockStreamHandler(eventsChannel, null);
         });
         final service = MidiService(useBackgroundWorker: false);
+        await service.setSurfaceProtocolBindings((
+          wired: SurfaceProtocol.mackieControl,
+          network: SurfaceProtocol.mackieControl,
+        ));
+        await service.setRouteBindings((
+          generic: GenericMidiRoute.wired,
+          surface: McuSurfaceRoute.disabled,
+        ));
         addTearDown(service.dispose);
         expect(await service.startMcuSession(), isTrue);
 
@@ -398,6 +439,14 @@ void main() {
               ),
             );
         final service = MidiService(useBackgroundWorker: false);
+        await service.setSurfaceProtocolBindings((
+          wired: SurfaceProtocol.mackieControl,
+          network: SurfaceProtocol.mackieControl,
+        ));
+        await service.setRouteBindings((
+          generic: GenericMidiRoute.wired,
+          surface: McuSurfaceRoute.disabled,
+        ));
         addTearDown(service.dispose);
         final received = service.midiEventsStream.first;
         await Future<void>.delayed(Duration.zero);

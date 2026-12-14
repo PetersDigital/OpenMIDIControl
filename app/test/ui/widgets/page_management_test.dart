@@ -144,7 +144,7 @@ void main() {
     );
 
     // Initial pages include 'FADER' (one for title, one for type subtitle)
-    expect(find.text('FADER'), findsNWidgets(2));
+    expect(find.text('FADER'), findsNWidgets(3));
 
     // Tap delete button for the first page
     await tester.tap(find.byIcon(Icons.delete_outline).first);
@@ -159,7 +159,7 @@ void main() {
 
     // Dialog should be closed, and 'FADER' removed from the list
     expect(find.text('Delete Page'), findsNothing);
-    expect(find.text('FADER'), findsNothing);
+    expect(find.text('FADER'), findsOneWidget);
 
     // Verify SnackBar is shown with text 'FADER deleted'
     expect(find.text('FADER deleted'), findsOneWidget);
@@ -170,7 +170,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Verify 'FADER' is restored
-    expect(find.text('FADER'), findsNWidgets(2));
+    expect(find.text('FADER'), findsNWidgets(3));
 
     // Elapse any remaining SnackBar dismiss timers to avoid pending timer failure
     await tester.pump(const Duration(seconds: 5));
@@ -189,8 +189,8 @@ void main() {
       ),
     );
 
-    // Verify initial list of pages contains 4 items
-    expect(find.text('FADER'), findsNWidgets(2));
+    // Verify initial list of pages contains 5 items (including default MIXER)
+    expect(find.text('FADER'), findsNWidgets(3));
     expect(find.text('XY'), findsOneWidget);
     expect(find.text('XYPAD'), findsOneWidget);
     expect(find.text('PADS'), findsOneWidget);
@@ -204,7 +204,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Verify FADER page is removed
-    expect(find.text('FADER'), findsNothing);
+    expect(find.text('FADER'), findsOneWidget);
 
     // Tap "RESET TO DEFAULT LAYOUT" button
     await tester.tap(find.text('RESET TO DEFAULT LAYOUT'));
@@ -219,7 +219,7 @@ void main() {
 
     // Verify dialog is closed and FADER is restored back
     expect(find.text('Reset Layout'), findsNothing);
-    expect(find.text('FADER'), findsNWidgets(2));
+    expect(find.text('FADER'), findsNWidgets(3));
 
     // Elapse any remaining SnackBar dismiss timers to avoid pending timer failure
     await tester.pump(const Duration(seconds: 5));

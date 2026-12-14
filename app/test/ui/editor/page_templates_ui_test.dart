@@ -101,23 +101,15 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('palette_tab_templates')));
         await tester.pumpAndSettle();
 
+        expect(find.text('DAW Mixer'), findsOneWidget);
         expect(find.text('Factory Fader Bank'), findsOneWidget);
-        await tester.drag(
-          find.byKey(const ValueKey('palette_templates_list')),
-          const Offset(0, -300),
-        );
-        await tester.pumpAndSettle();
-        expect(find.text('8-Track Mixer Stub'), findsOneWidget);
-
-        await tester.drag(
-          find.byKey(const ValueKey('palette_templates_list')),
-          const Offset(0, 300),
-        );
-        await tester.pumpAndSettle();
 
         final initialCount = container.read(layoutStateProvider).pages.length;
 
         // ON PAGE should reject on the full default fader page without adding controls.
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('template_on_page_factoryFaderBank')),
+        );
         await tester.tap(
           find.byKey(const ValueKey('template_on_page_factoryFaderBank')),
         );
@@ -176,7 +168,7 @@ void main() {
         await tester.pump();
 
         final mixerOption = find.byKey(
-          const ValueKey('add_page_template_mixerStub8Track'),
+          const ValueKey('add_page_template_mcuMixer8Track'),
         );
         await tester.ensureVisible(mixerOption);
         await tester.tap(mixerOption);
@@ -185,7 +177,7 @@ void main() {
         final pages = container.read(layoutStateProvider).pages;
         expect(pages.length, initialCount + 1);
         expect(pages.last.name, 'Stage Mixer');
-        expect(pages.last.controls.length, 24);
+        expect(pages.last.controls.length, 49);
       },
     );
 

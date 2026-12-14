@@ -50,7 +50,7 @@ void main() {
         expect(doc.manifest.name, 'Default Layout');
         expect(doc.manifest.author, 'Anonymous');
         expect(doc.manifest.version, '1.0.0');
-        expect(doc.pages.length, 4);
+        expect(doc.pages.length, 5);
         expect(doc.activePageIndex, 0);
       },
     );

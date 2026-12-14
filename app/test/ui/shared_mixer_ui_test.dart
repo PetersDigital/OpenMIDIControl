@@ -45,7 +45,7 @@ void main() {
       );
       addTearDown(container.dispose);
 
-      // Defaults preserve Mackie Control on both wired and network routes.
+      // Defaults use Open Host Protocol on both wired and network routes.
       expect(
         await container.read(surfaceProtocolBindingsProvider.future),
         defaultSurfaceProtocolBindings,
@@ -53,20 +53,20 @@ void main() {
       await container
           .read(midiRouteBindingsProvider.notifier)
           .setSurface(McuSurfaceRoute.network);
-      expect(container.read(effectiveSurfaceLabelProvider), 'MCU');
+      expect(container.read(effectiveSurfaceLabelProvider), 'OMC-HP');
 
-      // Switch network Surface to OMC-HP independently of wired.
+      // Switch network Surface to Mackie Control independently of wired.
       await container
           .read(surfaceProtocolBindingsProvider.notifier)
-          .setNetwork(SurfaceProtocol.openHostProtocol);
+          .setNetwork(SurfaceProtocol.mackieControl);
       expect(
         container.read(effectiveSurfaceProtocolProvider),
-        SurfaceProtocol.openHostProtocol,
+        SurfaceProtocol.mackieControl,
       );
-      expect(container.read(effectiveSurfaceLabelProvider), 'OMC-HP');
+      expect(container.read(effectiveSurfaceLabelProvider), 'MCU');
       expect(
         (await container.read(surfaceProtocolBindingsProvider.future)).wired,
-        SurfaceProtocol.mackieControl,
+        SurfaceProtocol.openHostProtocol,
       );
 
       // Wired Auto always stays on Mackie Control and never negotiates OMC-HP.
@@ -81,8 +81,8 @@ void main() {
       // Reloading preferences restores independent selections.
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getStringList(SurfaceProtocolBindingsNotifier.storageKey), [
-        'mackieControl',
         'openHostProtocol',
+        'mackieControl',
       ]);
     },
   );
@@ -214,24 +214,22 @@ void main() {
           child: const MaterialApp(home: MidiSettingsScreen()),
         ),
       );
-      await tester.pump();
-
-      expect(find.text('Surface Protocol'), findsOneWidget);
-      expect(find.text('Mackie Control'), findsOneWidget);
-
-      await container
-          .read(surfaceProtocolBindingsProvider.notifier)
-          .setNetwork(SurfaceProtocol.openHostProtocol);
       await tester.pumpAndSettle();
 
+      expect(find.text('Surface Protocol'), findsOneWidget);
       expect(find.text('Open Host Protocol'), findsOneWidget);
-      expect(find.text('OMC-HP enabled · Waiting for route'), findsOneWidget);
       expect(
         find.text(
           'OMC-HP negotiates exclusively on the configured Surface route.',
         ),
         findsOneWidget,
       );
+
+      await container
+          .read(surfaceProtocolBindingsProvider.notifier)
+          .setNetwork(SurfaceProtocol.mackieControl);
+      await tester.pumpAndSettle();
+      expect(find.text('Mackie Control'), findsOneWidget);
     },
   );
 

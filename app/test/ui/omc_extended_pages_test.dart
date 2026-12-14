@@ -15,6 +15,7 @@ import 'package:app/ui/midi_service.dart';
 import 'package:app/ui/midi_settings_state.dart';
 import 'package:app/ui/widgets/mcu_mixer_surface.dart';
 import 'package:app/ui/widgets/mcu_timecode_display.dart';
+import 'package:app/ui/widgets/omc_extended_pages.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -580,6 +581,66 @@ void main() {
         const CcPayload(channel: 1, cc: 64),
       );
       expect(capture.genericWords, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'unmounting OmcQuickControlsPage mid-drag releases gesture without setState error',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final midi = MidiService();
+      addTearDown(midi.dispose);
+      final container = ProviderContainer(
+        overrides: [midiServiceProvider.overrideWithValue(midi)],
+      );
+      addTearDown(container.dispose);
+
+      await _bindMockOmcSession(
+        tester: tester,
+        midi: midi,
+        container: container,
+        stripCount: 1,
+        parameters: const [
+          OmcParameterStatePayload(
+            revision: 1,
+            domain: OmcHostDomain.quickControl,
+            slot: 0,
+            paramIndex: 0,
+            availability: OmcHostValueAvailability.available,
+            value14: 4096,
+            label: 'Resonance',
+            display: '25%',
+            units: '%',
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            home: Scaffold(body: OmcQuickControlsPage(isActive: true)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final sliderFinder = find.text('Resonance');
+      expect(sliderFinder, findsOneWidget);
+      final center = tester.getCenter(sliderFinder);
+      final gesture = await tester.startGesture(center);
+      await gesture.moveBy(const Offset(40, 0));
+      await tester.pump();
+
+      // Unmount while pointer is still down; should cancel cleanly without throwing.
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: Scaffold(body: SizedBox.shrink())),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await gesture.up();
     },
   );
 }

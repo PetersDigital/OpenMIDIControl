@@ -120,6 +120,9 @@ void main() {
         defaultMidiRouteBindings,
       );
       await container
+          .read(surfaceProtocolBindingsProvider.notifier)
+          .setWired(SurfaceProtocol.mackieControl);
+      await container
           .read(midiRouteBindingsProvider.notifier)
           .setSurface(McuSurfaceRoute.wired);
 
@@ -204,6 +207,7 @@ void main() {
               .read(headerTransportMappingsProvider.notifier)
               .ensureLoaded();
 
+          await container.read(midiRouteBindingsProvider.future);
           await tester.pumpWidget(
             UncontrolledProviderScope(
               container: container,

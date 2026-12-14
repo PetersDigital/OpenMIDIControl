@@ -133,7 +133,7 @@ void main() {
             .addPage(PageType.xyPad, 'NEW XY');
 
         final activeDoc = container.read(layoutDocumentProvider);
-        expect(activeDoc.pages.length, 5);
+        expect(activeDoc.pages.length, 6);
         expect(activeDoc.pages.last.name, 'NEW XY');
 
         // Wait for debounce (1000ms + margin)
@@ -141,7 +141,7 @@ void main() {
 
         final activeId = await storageManager.getActiveDocumentId();
         final loaded = await storageManager.loadDocument(activeId!);
-        expect(loaded!.pages.length, 5);
+        expect(loaded!.pages.length, 6);
         expect(loaded.pages.last.name, 'NEW XY');
       },
     );

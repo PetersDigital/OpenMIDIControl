@@ -4,6 +4,7 @@
 import 'dart:typed_data';
 
 import 'package:app/core/models/action_payload.dart';
+import 'package:app/core/models/midi_route_bindings.dart';
 import 'package:app/core/models/page_templates.dart';
 import 'package:app/ui/diagnostics/diagnostics_console.dart';
 import 'package:app/ui/editor_state.dart';
@@ -28,7 +29,10 @@ void main() {
       tester.view.physicalSize = const Size(384, 832);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        'midi_route_bindings_v1': ['wired', 'disabled'],
+        'surface_protocol_bindings_v1': ['mackieControl', 'mackieControl'],
+      });
       const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -44,6 +48,22 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
       final midi = MidiService(useBackgroundWorker: false);
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
       addTearDown(midi.dispose);
       final container = ProviderContainer.test(
         overrides: [midiServiceProvider.overrideWithValue(midi)],
@@ -126,7 +146,10 @@ void main() {
       tester.view.physicalSize = const Size(384, 832);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        'midi_route_bindings_v1': ['wired', 'disabled'],
+        'surface_protocol_bindings_v1': ['mackieControl', 'mackieControl'],
+      });
       const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
       const eventsChannel = EventChannel(
         'com.petersdigital.openmidicontrol/midi_events',
@@ -155,6 +178,22 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
       final midi = MidiService(useBackgroundWorker: false);
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
       addTearDown(midi.dispose);
       final container = ProviderContainer.test(
         overrides: [midiServiceProvider.overrideWithValue(midi)],
@@ -215,7 +254,10 @@ void main() {
       tester.view.physicalSize = const Size(384, 832);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        'midi_route_bindings_v1': ['wired', 'disabled'],
+        'surface_protocol_bindings_v1': ['mackieControl', 'mackieControl'],
+      });
       const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
       const eventsChannel = EventChannel(
         'com.petersdigital.openmidicontrol/midi_events',
@@ -239,6 +281,22 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
       final midi = MidiService(useBackgroundWorker: false);
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
       addTearDown(midi.dispose);
       final container = ProviderContainer.test(
         overrides: [midiServiceProvider.overrideWithValue(midi)],
@@ -342,6 +400,14 @@ void main() {
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
     final midi = MidiService(useBackgroundWorker: false);
+    await midi.setSurfaceProtocolBindings((
+      wired: SurfaceProtocol.mackieControl,
+      network: SurfaceProtocol.mackieControl,
+    ));
+    await midi.setRouteBindings((
+      generic: GenericMidiRoute.wired,
+      surface: McuSurfaceRoute.disabled,
+    ));
     addTearDown(midi.dispose);
     final container = ProviderContainer.test(
       overrides: [midiServiceProvider.overrideWithValue(midi)],
@@ -378,7 +444,10 @@ void main() {
     tester.view.physicalSize = const Size(384, 832);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'midi_route_bindings_v1': ['wired', 'disabled'],
+      'surface_protocol_bindings_v1': ['mackieControl', 'mackieControl'],
+    });
     const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
     const eventsChannel = EventChannel(
       'com.petersdigital.openmidicontrol/midi_events',
@@ -404,6 +473,14 @@ void main() {
     });
 
     final midi = MidiService(useBackgroundWorker: false);
+    await midi.setSurfaceProtocolBindings((
+      wired: SurfaceProtocol.mackieControl,
+      network: SurfaceProtocol.mackieControl,
+    ));
+    await midi.setRouteBindings((
+      generic: GenericMidiRoute.wired,
+      surface: McuSurfaceRoute.disabled,
+    ));
     addTearDown(midi.dispose);
     final container = ProviderContainer.test(
       overrides: [midiServiceProvider.overrideWithValue(midi)],
@@ -537,7 +614,10 @@ void main() {
     tester.view.physicalSize = const Size(384, 832);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'midi_route_bindings_v1': ['wired', 'disabled'],
+      'surface_protocol_bindings_v1': ['mackieControl', 'mackieControl'],
+    });
     const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
     const eventsChannel = EventChannel(
       'com.petersdigital.openmidicontrol/midi_events',
@@ -563,6 +643,14 @@ void main() {
     });
 
     final midi = MidiService(useBackgroundWorker: false);
+    await midi.setSurfaceProtocolBindings((
+      wired: SurfaceProtocol.mackieControl,
+      network: SurfaceProtocol.mackieControl,
+    ));
+    await midi.setRouteBindings((
+      generic: GenericMidiRoute.wired,
+      surface: McuSurfaceRoute.disabled,
+    ));
     addTearDown(midi.dispose);
     final container = ProviderContainer.test(
       overrides: [midiServiceProvider.overrideWithValue(midi)],
@@ -611,7 +699,10 @@ void main() {
   testWidgets('McuTimecodeDisplay renders Ch 16 timecode and hides on stop', (
     tester,
   ) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'midi_route_bindings_v1': ['wired', 'disabled'],
+      'surface_protocol_bindings_v1': ['mackieControl', 'mackieControl'],
+    });
     const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
     const eventsChannel = EventChannel(
       'com.petersdigital.openmidicontrol/midi_events',
@@ -637,6 +728,14 @@ void main() {
     });
 
     final midi = MidiService(useBackgroundWorker: false);
+    await midi.setSurfaceProtocolBindings((
+      wired: SurfaceProtocol.mackieControl,
+      network: SurfaceProtocol.mackieControl,
+    ));
+    await midi.setRouteBindings((
+      generic: GenericMidiRoute.wired,
+      surface: McuSurfaceRoute.disabled,
+    ));
     addTearDown(midi.dispose);
     final container = ProviderContainer.test(
       overrides: [midiServiceProvider.overrideWithValue(midi)],
@@ -666,7 +765,10 @@ void main() {
   testWidgets(
     'navigateMcuBank releases held touch, scrubs overload, and sends shift',
     (tester) async {
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        'midi_route_bindings_v1': ['wired', 'disabled'],
+        'surface_protocol_bindings_v1': ['mackieControl', 'mackieControl'],
+      });
       const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
       const eventsChannel = EventChannel(
         'com.petersdigital.openmidicontrol/midi_events',
@@ -699,6 +801,22 @@ void main() {
       });
 
       final midi = MidiService(useBackgroundWorker: false);
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
       addTearDown(midi.dispose);
       final container = ProviderContainer.test(
         overrides: [midiServiceProvider.overrideWithValue(midi)],
@@ -748,7 +866,10 @@ void main() {
       tester.view.physicalSize = const Size(384, 832);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        'midi_route_bindings_v1': ['wired', 'disabled'],
+        'surface_protocol_bindings_v1': ['mackieControl', 'mackieControl'],
+      });
       const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
       const eventsChannel = EventChannel(
         'com.petersdigital.openmidicontrol/midi_events',
@@ -779,6 +900,22 @@ void main() {
       });
 
       final midi = MidiService(useBackgroundWorker: false);
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
       addTearDown(midi.dispose);
       final container = ProviderContainer.test(
         overrides: [midiServiceProvider.overrideWithValue(midi)],
@@ -874,7 +1011,10 @@ void main() {
   testWidgets(
     'MCU session self-heals non-primary Pan Page:02/02 without blind 0x2A tap',
     (tester) async {
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        'midi_route_bindings_v1': ['wired', 'disabled'],
+        'surface_protocol_bindings_v1': ['mackieControl', 'mackieControl'],
+      });
       const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
       const eventsChannel = EventChannel(
         'com.petersdigital.openmidicontrol/midi_events',
@@ -905,6 +1045,22 @@ void main() {
       });
 
       final midi = MidiService(useBackgroundWorker: false);
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
       addTearDown(midi.dispose);
       final container = ProviderContainer.test(
         overrides: [midiServiceProvider.overrideWithValue(midi)],
@@ -971,7 +1127,10 @@ void main() {
       tester.view.physicalSize = const Size(384, 832);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        'midi_route_bindings_v1': ['wired', 'disabled'],
+        'surface_protocol_bindings_v1': ['mackieControl', 'mackieControl'],
+      });
       const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
       const eventsChannel = EventChannel(
         'com.petersdigital.openmidicontrol/midi_events',
@@ -995,6 +1154,22 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
       final midi = MidiService(useBackgroundWorker: false);
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
       addTearDown(midi.dispose);
       final container = ProviderContainer.test(
         overrides: [midiServiceProvider.overrideWithValue(midi)],
@@ -1073,7 +1248,10 @@ void main() {
       tester.view.physicalSize = const Size(384, 832);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        'midi_route_bindings_v1': ['wired', 'disabled'],
+        'surface_protocol_bindings_v1': ['mackieControl', 'mackieControl'],
+      });
       const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
       const eventsChannel = EventChannel(
         'com.petersdigital.openmidicontrol/midi_events',
@@ -1097,6 +1275,22 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
       final midi = MidiService(useBackgroundWorker: false);
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
       addTearDown(midi.dispose);
       final container = ProviderContainer.test(
         overrides: [midiServiceProvider.overrideWithValue(midi)],
@@ -1158,7 +1352,10 @@ void main() {
       tester.view.physicalSize = const Size(384, 832);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        'midi_route_bindings_v1': ['wired', 'disabled'],
+        'surface_protocol_bindings_v1': ['mackieControl', 'mackieControl'],
+      });
       const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
       const eventsChannel = EventChannel(
         'com.petersdigital.openmidicontrol/midi_events',
@@ -1182,6 +1379,22 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
       final midi = MidiService(useBackgroundWorker: false);
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
       addTearDown(midi.dispose);
       final container = ProviderContainer.test(
         overrides: [midiServiceProvider.overrideWithValue(midi)],
@@ -1270,7 +1483,10 @@ void main() {
       tester.view.physicalSize = const Size(384, 832);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        'midi_route_bindings_v1': ['wired', 'disabled'],
+        'surface_protocol_bindings_v1': ['mackieControl', 'mackieControl'],
+      });
       const channel = MethodChannel('com.petersdigital.openmidicontrol/midi');
       const eventsChannel = EventChannel(
         'com.petersdigital.openmidicontrol/midi_events',
@@ -1294,6 +1510,22 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
       final midi = MidiService(useBackgroundWorker: false);
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
+      await midi.setSurfaceProtocolBindings((
+        wired: SurfaceProtocol.mackieControl,
+        network: SurfaceProtocol.mackieControl,
+      ));
+      await midi.setRouteBindings((
+        generic: GenericMidiRoute.wired,
+        surface: McuSurfaceRoute.disabled,
+      ));
       addTearDown(midi.dispose);
       final container = ProviderContainer.test(
         overrides: [midiServiceProvider.overrideWithValue(midi)],
