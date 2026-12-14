@@ -30,6 +30,7 @@ import '../midi_settings_state.dart'
         sharedMixerStripProvider;
 import '../performance_ticker_mixin.dart';
 import 'endless_encoder.dart';
+import 'host_value_glide.dart';
 import 'mcu_meter_bar.dart';
 import 'omc_extended_pages.dart';
 
@@ -109,6 +110,11 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
   Timer? _lcdSettleTimer;
   Timer? _cooldownTimer;
   Set<String> _pendingOverlapLabels = const {};
+  bool _pendingSawHostSync = false;
+  String? _followedTrackId;
+  (int, String) _followedStrip = (-1, '');
+  bool _hostFollowLocked = false;
+  bool _followPending = false;
 
   @override
   void initState() {
@@ -141,12 +147,94 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
     });
   }
 
-  bool _hasAnyLcdChanged(MidiService midi) {
+  bool get _isOmc =>
+      ref.read(effectiveSurfaceProtocolProvider) ==
+      SurfaceProtocol.openHostProtocol;
+
+  /// Identifies what a strip shows: the host track, or its LCD name on MCU.
+  String _stripIdentity(MidiService midi, int strip) => _isOmc
+      ? midi.sharedMixerState.stripAt(strip).trackId
+      : midi.mcuLcdStrip(strip)?.stripLabel ?? '';
+
+  bool _hasAnyStripChanged(MidiService midi) {
     for (var s = 0; s < 8 && s < _pendingBeforeLabels.length; s++) {
-      final nowLabel = midi.mcuLcdStrip(s)?.stripLabel ?? '';
-      if (nowLabel != _pendingBeforeLabels[s]) return true;
+      if (_stripIdentity(midi, s) != _pendingBeforeLabels[s]) return true;
     }
     return false;
+  }
+
+  /// Commits a host bank step and follows the host's track selection.
+  void _handleHostMixerChange(MixerState next) {
+    if (!mounted) return;
+    final bank = next.bank;
+    final unlocked = _hostFollowLocked && !bank.followLocked;
+    _hostFollowLocked = bank.followLocked;
+    final slot = bank.selectedSlot;
+    final followedStrip = (
+      slot,
+      slot < 0 || slot > 7 ? '' : next.stripAt(slot).trackId,
+    );
+    final selectionChanged =
+        bank.selectedTrackId.isNotEmpty &&
+        bank.selectedTrackId != _followedTrackId;
+    if (selectionChanged || unlocked) _followPending = true;
+    if (selectionChanged ||
+        unlocked ||
+        (_followPending && followedStrip != _followedStrip)) {
+      _scheduleHostFollow();
+    }
+    _followedTrackId = bank.selectedTrackId;
+    _followedStrip = followedStrip;
+
+    if (_navState != _McuNavState.manualBankPending) return;
+    final midi = ref.read(midiServiceProvider);
+    if (!midi.omcCoordinator.isReady) {
+      _pendingSawHostSync = true;
+    } else if (_hasAnyStripChanged(midi)) {
+      _commitPendingBank();
+    } else if (_pendingSawHostSync) {
+      // The host may answer before it has applied the step; an unchanged bank
+      // is final only if it stays that way for a moment.
+      _pendingSawHostSync = false;
+      _lcdSettleTimer?.cancel();
+      _lcdSettleTimer = Timer(
+        const Duration(milliseconds: 500),
+        _commitPendingBank,
+      );
+    }
+  }
+
+  /// Waits for the selection to settle: hosts pass through other tracks first.
+  void _scheduleHostFollow() {
+    _followDebounceTimer?.cancel();
+    _followDebounceTimer = Timer(
+      const Duration(milliseconds: 150),
+      _followHostSelection,
+    );
+  }
+
+  void _followHostSelection() {
+    if (!mounted || !_followPending || !_isOmc) return;
+    final midi = ref.read(midiServiceProvider);
+    final bank = midi.sharedMixerState.bank;
+    if (bank.followLocked) {
+      _followPending = false;
+      return;
+    }
+    if (_navState != _McuNavState.idle) {
+      _scheduleHostFollow();
+      return;
+    }
+    // A held fader finishes first; its release calls back here.
+    if (!widget.isActive || midi.hasHeldMcuFader) return;
+    final slot = bank.selectedSlot;
+    if (slot < 0 || slot > 7) return;
+    // While the bank is moving the strips are still the old ones; their update
+    // calls back here.
+    if (_stripIdentity(midi, slot) != bank.selectedTrackId) return;
+    _followPending = false;
+    final target = slot < 4 ? 0 : 1;
+    if (target != _subBank) setState(() => _subBank = target);
   }
 
   void _beginPendingBankMove(MidiService midi, _PendingBankMode mode) {
@@ -154,8 +242,10 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
     _pendingStepTimer?.cancel();
     _lcdSettleTimer?.cancel();
     _cooldownTimer?.cancel();
+    _followPending = false;
+    _pendingSawHostSync = false;
     _pendingBeforeLabels = [
-      for (var s = 0; s < 8; s++) midi.mcuLcdStrip(s)?.stripLabel ?? '',
+      for (var s = 0; s < 8; s++) _stripIdentity(midi, s),
     ];
     final overlap = <String>{};
     switch (mode) {
@@ -178,8 +268,9 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
     _pendingBankMode = mode;
     _navState = _McuNavState.manualBankPending;
     setState(() => _touchResetEpoch++);
+    // A host session reports the new bank itself; this is only its fallback.
     _pendingStepTimer = Timer(
-      const Duration(milliseconds: 150),
+      Duration(milliseconds: _isOmc ? 1500 : 150),
       _commitPendingBank,
     );
   }
@@ -192,7 +283,7 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
     final mode = _pendingBankMode;
     _pendingBankMode = _PendingBankMode.none;
 
-    final changed = _hasAnyLcdChanged(midi);
+    final changed = _hasAnyStripChanged(midi);
     var targetSubBank = _subBank;
     if (changed) {
       switch (mode) {
@@ -200,7 +291,7 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
         case _PendingBankMode.bankForward:
           var clamped = false;
           for (var s = 0; s < 4; s++) {
-            final label = midi.mcuLcdStrip(s)?.stripLabel ?? '';
+            final label = _stripIdentity(midi, s);
             if (label.isNotEmpty && _pendingOverlapLabels.contains(label)) {
               clamped = true;
               break;
@@ -210,7 +301,7 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
         case _PendingBankMode.pageBackward:
           var clamped = false;
           for (var s = 4; s < 8; s++) {
-            final label = midi.mcuLcdStrip(s)?.stripLabel ?? '';
+            final label = _stripIdentity(midi, s);
             if (label.isNotEmpty && _pendingOverlapLabels.contains(label)) {
               clamped = true;
               break;
@@ -235,7 +326,7 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
 
     if (event is McuLcdFeedback) {
       if (_navState == _McuNavState.manualBankPending &&
-          _hasAnyLcdChanged(ref.read(midiServiceProvider))) {
+          _hasAnyStripChanged(ref.read(midiServiceProvider))) {
         _lcdSettleTimer?.cancel();
         _lcdSettleTimer = Timer(
           const Duration(milliseconds: 45),
@@ -306,17 +397,20 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
   }
 
   void _onFaderTouchChanged(bool touched) {
-    if (!touched && !ref.read(midiServiceProvider).hasHeldMcuFader) {
+    if (touched || ref.read(midiServiceProvider).hasHeldMcuFader) return;
+    if (_isOmc) {
+      if (_followPending) _scheduleHostFollow();
+    } else {
       _syncToSelectedStrip();
     }
   }
 
   void _toggleFollowLock() {
-    setState(() => _followLocked = !_followLocked);
-    if (ref.read(effectiveSurfaceProtocolProvider) ==
-        SurfaceProtocol.openHostProtocol) {
+    if (_isOmc) {
       ref.read(midiServiceProvider).sendOmcActionCode(2);
+      return;
     }
+    setState(() => _followLocked = !_followLocked);
     if (!_followLocked) {
       _followDebounceTimer?.cancel();
       _cooldownTimer?.cancel();
@@ -331,6 +425,7 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
     if (_subBank == 0) {
       _pendingStepTimer?.cancel();
       _lcdSettleTimer?.cancel();
+      _followPending = false;
       _enterAutoFollowCooldown();
       setState(() {
         _touchResetEpoch++;
@@ -346,6 +441,7 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
     if (_subBank == 1) {
       _pendingStepTimer?.cancel();
       _lcdSettleTimer?.cancel();
+      _followPending = false;
       _enterAutoFollowCooldown();
       setState(() {
         _touchResetEpoch++;
@@ -377,28 +473,10 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
         ? sharedMixer.bank.followLocked
         : _followLocked;
 
-    if (isOmc &&
-        sharedMixer != null &&
-        widget.isActive &&
-        !followLocked &&
-        _navState == _McuNavState.idle &&
-        !ref.read(midiServiceProvider).hasHeldMcuFader) {
-      final selSlot = sharedMixer.bank.selectedSlot;
-      if (selSlot >= 0 && selSlot < 8) {
-        final targetSubBank = selSlot < 4 ? 0 : 1;
-        if (targetSubBank != _subBank) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted ||
-                !widget.isActive ||
-                _navState != _McuNavState.idle ||
-                _subBank == targetSubBank ||
-                ref.read(midiServiceProvider).hasHeldMcuFader) {
-              return;
-            }
-            setState(() => _subBank = targetSubBank);
-          });
-        }
-      }
+    if (isOmc) {
+      ref.listen(sharedMixerStateProvider, (_, next) {
+        if (next.value case final mixer?) _handleHostMixerChange(mixer);
+      });
     }
 
     return LayoutBuilder(
@@ -428,27 +506,17 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
                   _touchResetEpoch++;
                   _subPage = next;
                 });
-                if (isOmc && sharedMixer != null) {
-                  final (scope, domain) = switch (next) {
-                    _DawSubPage.quickControls => (
+                if (isOmc) {
+                  final scope = switch (next) {
+                    _DawSubPage.quickControls =>
                       OmcHostSnapshotScope.quickControls,
-                      OmcHostDomain.quickControl,
-                    ),
-                    _DawSubPage.eq => (
-                      OmcHostSnapshotScope.eq,
-                      OmcHostDomain.eq,
-                    ),
-                    _DawSubPage.sends => (
-                      OmcHostSnapshotScope.sends,
-                      OmcHostDomain.send,
-                    ),
-                    _DawSubPage.mix => (0, null),
+                    _DawSubPage.eq => OmcHostSnapshotScope.eq,
+                    _DawSubPage.sends => OmcHostSnapshotScope.sends,
+                    _DawSubPage.mix => 0,
                   };
-                  if (scope != 0 &&
-                      domain != null &&
-                      !sharedMixer.parameters.keys.any(
-                        (k) => k.domain == domain,
-                      )) {
+                  // Asked on every visit: the host also updates this page
+                  // first from then on.
+                  if (scope != 0) {
                     ref
                         .read(midiServiceProvider)
                         .requestOmcDomainSnapshot(scope);
@@ -1117,7 +1185,7 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
               child: EndlessEncoderWidget(
                 cc: -1,
                 payload: McuActionPayload.vPot(strip),
-                sensitivity: 6.0,
+                sensitivity: isOmc ? 3.0 : 6.0,
                 showChannelLabel: false,
                 isActive: widget.isActive,
                 accentColor: _McuColors.controlBlue,
@@ -1170,10 +1238,9 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
                           ? () {
                               final midi = ref.read(midiServiceProvider);
                               if (isOmc) {
-                                midi.sendSurfaceStripButton(
+                                midi.tapSurfaceStripButton(
                                   strip,
                                   SurfaceStripButton.monitor,
-                                  pressed: true,
                                 );
                               } else {
                                 midi.tapMcuSwitch(McuActionPayload.vPot(strip));
@@ -1279,11 +1346,12 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
               instrument: omcInstrument!,
             ),
 
-          // 4. Dedicated dB Readout (host formatted when stationary in OMC-HP)
+          // 4. Dedicated dB Readout. A host session always shows the fader
+          // level here; its audio level is on the meter behind the fader.
           _McuDbReadout(
             rawListenable: _liveFaderRaw,
             touchedListenable: _faderTouched,
-            meterLevelListenable: _liveMeterLevel,
+            meterLevelListenable: isOmc ? null : _liveMeterLevel,
             peakAlertListenable: _peakAlert,
             exactDisplayText:
                 isOmc &&
@@ -1503,16 +1571,16 @@ class _OmcExtendedStripRow extends ConsumerWidget {
       String label,
       MixerParameterState param,
       Color activeColor,
-      SurfaceStripButton? button,
+      SurfaceStripButton button,
     ) {
       final supported = param.isAvailable;
       final active = supported && param.boolValue;
       return Expanded(
         child: GestureDetector(
-          onTap: enabled && supported && button != null
+          onTap: enabled && supported
               ? () => ref
                     .read(midiServiceProvider)
-                    .sendSurfaceStripButton(strip, button, pressed: true)
+                    .tapSurfaceStripButton(strip, button)
               : null,
           behavior: HitTestBehavior.opaque,
           child: Container(
@@ -1546,8 +1614,18 @@ class _OmcExtendedStripRow extends ConsumerWidget {
 
     return Row(
       children: [
-        badge('R', read, const Color(0xFF66BB6A), null),
-        badge('W', write, _McuColors.recordRed, null),
+        badge(
+          'R',
+          read,
+          const Color(0xFF66BB6A),
+          SurfaceStripButton.automationRead,
+        ),
+        badge(
+          'W',
+          write,
+          _McuColors.recordRed,
+          SurfaceStripButton.automationWrite,
+        ),
         badge('e', editor, _McuColors.controlBlue, SurfaceStripButton.editor),
         badge(
           'I',
@@ -1851,11 +1929,36 @@ class _McuLineFaderState extends ConsumerState<McuLineFader>
     super.initState();
     initPerformanceMixin();
     _midiThrottleStopwatch = Stopwatch()..start();
-    final initial = ref.read(midiServiceProvider).mcuFaderValue(widget.strip);
-    if (initial != null) {
-      _normalizedNotifier.value = (initial / 16383).clamp(0.0, 1.0);
-      widget.rawValueNotifier.value = initial;
+    if (_hostPosition() != null) _showHostPosition();
+  }
+
+  int? _hostPosition() {
+    final midi = ref.read(midiServiceProvider);
+    if (ref.read(effectiveSurfaceProtocolProvider) !=
+        SurfaceProtocol.openHostProtocol) {
+      return midi.mcuFaderValue(widget.strip);
     }
+    final volume = midi.sharedMixerState.stripAt(widget.strip).volume;
+    return volume.isAvailable ? volume.value14 : null;
+  }
+
+  /// Moves the line to the host's position. Readouts listening to it cannot
+  /// rebuild mid-build, so they follow after the frame.
+  void _showHostPosition() {
+    final raw = _hostPosition();
+    _normalizedNotifier.value = raw == null
+        ? null
+        : (raw / 16383).clamp(0.0, 1.0);
+    if (SchedulerBinding.instance.schedulerPhase !=
+        SchedulerPhase.persistentCallbacks) {
+      widget.rawValueNotifier.value = raw;
+      return;
+    }
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _activePointerId == null) {
+        widget.rawValueNotifier.value = _hostPosition();
+      }
+    });
   }
 
   @override
@@ -1870,11 +1973,7 @@ class _McuLineFaderState extends ConsumerState<McuLineFader>
       if (oldWidget.strip != widget.strip) {
         _endTouch(sendFinal: false);
       }
-      final current = ref.read(midiServiceProvider).mcuFaderValue(widget.strip);
-      _normalizedNotifier.value = current == null
-          ? null
-          : (current / 16383).clamp(0.0, 1.0);
-      widget.rawValueNotifier.value = current;
+      _showHostPosition();
     }
   }
 
@@ -1884,12 +1983,7 @@ class _McuLineFaderState extends ConsumerState<McuLineFader>
       _endTouch(sendFinal: false);
       return;
     }
-    final latest = ref.read(midiServiceProvider).mcuFaderValue(widget.strip);
-    if (!mounted) return;
-    _normalizedNotifier.value = latest == null
-        ? null
-        : (latest / 16383).clamp(0.0, 1.0);
-    widget.rawValueNotifier.value = latest;
+    if (mounted) _showHostPosition();
   }
 
   @override
@@ -2037,27 +2131,32 @@ class _McuLineFaderState extends ConsumerState<McuLineFader>
           child: RepaintBoundary(
             child: ValueListenableBuilder<double?>(
               valueListenable: _normalizedNotifier,
-              builder: (context, norm, _) {
-                final lineBottom = norm == null
-                    ? null
-                    : (norm * (height - 2.0).clamp(0.0, height));
-                return Stack(
-                  children: [
-                    if (lineBottom != null)
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: lineBottom,
-                        child: IgnorePointer(
-                          child: Container(
-                            height: 2,
-                            color: _McuColors.controlBlue,
+              builder: (context, position, _) => HostValueGlide(
+                value: position,
+                identity: widget.strip,
+                snap: !isOmc || _activePointerId != null,
+                builder: (context, norm) {
+                  final lineBottom = norm == null
+                      ? null
+                      : (norm * (height - 2.0).clamp(0.0, height));
+                  return Stack(
+                    children: [
+                      if (lineBottom != null)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: lineBottom,
+                          child: IgnorePointer(
+                            child: Container(
+                              height: 2,
+                              color: _McuColors.controlBlue,
+                            ),
                           ),
                         ),
-                      ),
-                  ],
-                );
-              },
+                    ],
+                  );
+                },
+              ),
             ),
           ),
         );

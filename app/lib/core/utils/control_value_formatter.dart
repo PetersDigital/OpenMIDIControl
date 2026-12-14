@@ -68,6 +68,22 @@ abstract final class ControlValueFormatter {
     return formatContinuous(payload, currentValue / 127.0);
   }
 
+  /// Formats a 14-bit pan position on the host's `L100..C..R100` scale.
+  static String formatPan14(int value14) {
+    final unit = ((value14.clamp(0, 16383) - 8192) * 100 / 8192).round();
+    if (unit == 0) return 'C';
+    return unit < 0 ? 'L${-unit}' : 'R$unit';
+  }
+
+  static final RegExp _plainPan = RegExp(r'^(C|[LR]\s?\d+)$');
+
+  /// Shows the live [value14], keeping host text that is not a plain position
+  /// (for example `Off` on a MIDI track).
+  static String formatHostPan(int value14, String hostText) =>
+      hostText.isEmpty || _plainPan.hasMatch(hostText)
+      ? formatPan14(value14)
+      : hostText;
+
   static const List<String> _mcuMeterDbLadder = [
     '',
     '-60',

@@ -17,6 +17,7 @@ import '../core/protocol/mcu/mcu_codec.dart';
 import '../core/protocol/mixer/mixer_state.dart';
 import 'global_ui_scale_state.dart';
 import 'header_transport_state.dart';
+import 'midi_action_dispatcher.dart';
 import 'midi_service.dart';
 import 'midi_settings_state.dart'
     show
@@ -1248,6 +1249,7 @@ class _GridButtonState extends ConsumerState<_GridButton>
   int? _pointer;
   VoidCallback? _releaseGeneric;
   VoidCallback? _tapMcu;
+  final _hostGate = MidiGate();
 
   @override
   void initState() {
@@ -1278,6 +1280,7 @@ class _GridButtonState extends ConsumerState<_GridButton>
   void _release() {
     _pointer = null;
     _tapMcu = null;
+    _hostGate.release();
     final release = _releaseGeneric;
     _releaseGeneric = null;
     release?.call();
@@ -1292,7 +1295,16 @@ class _GridButtonState extends ConsumerState<_GridButton>
     final midi = ref.read(midiServiceProvider);
     setState(() => _pointer = event.pointer);
     final token = midi.surfaceRouteToken;
-    if (token != null) {
+    final isShuttle =
+        widget.role == HeaderTransportRole.rewind ||
+        widget.role == HeaderTransportRole.fastForward;
+    if (token != null &&
+        isShuttle &&
+        ref.read(effectiveSurfaceProtocolProvider) ==
+            SurfaceProtocol.openHostProtocol) {
+      // The host winds for as long as the key is down.
+      _hostGate.press(midi, mcuTarget);
+    } else if (token != null) {
       _tapMcu = () {
         if (identical(token, midi.surfaceRouteToken)) {
           midi.tapMcuSwitch(mcuTarget);

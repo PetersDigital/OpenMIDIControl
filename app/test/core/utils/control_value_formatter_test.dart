@@ -159,5 +159,14 @@ void main() {
         'C3',
       );
     });
+
+    test('formatHostPan shows the live position in single units', () {
+      expect(ControlValueFormatter.formatPan14(0), 'L100');
+      expect(ControlValueFormatter.formatPan14(8192), 'C');
+      expect(ControlValueFormatter.formatPan14(16383), 'R100');
+      // The text a host sent before the move must not hide the new position.
+      expect(ControlValueFormatter.formatHostPan(10895, 'L20'), 'R33');
+      expect(ControlValueFormatter.formatHostPan(0, 'Off'), 'Off');
+    });
   });
 }

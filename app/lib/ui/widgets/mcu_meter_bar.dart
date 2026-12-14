@@ -45,7 +45,7 @@ class _McuMeterBarState extends ConsumerState<McuMeterBar>
   void initState() {
     super.initState();
     _ticker = createTicker(_onTick);
-    final initial = ref.read(midiServiceProvider).mcuMeterState(widget.strip);
+    final initial = _currentMeter();
     _overload = initial?.overload ?? false;
     if (initial != null && initial.level > 0) {
       _levelNotifier.value = initial.level.toDouble();
@@ -59,13 +59,10 @@ class _McuMeterBarState extends ConsumerState<McuMeterBar>
       _lastTickElapsed = null;
       _ticker?.stop();
     } else if (!oldWidget.isActive && widget.isActive) {
-      _syncTicker(
-        ref.read(midiServiceProvider).mcuMeterState(widget.strip),
-        ref.read(appLifecycleStateProvider),
-      );
+      _syncTicker(_currentMeter(), ref.read(appLifecycleStateProvider));
     }
     if (oldWidget.strip != widget.strip) {
-      final meter = ref.read(midiServiceProvider).mcuMeterState(widget.strip);
+      final meter = _currentMeter();
       _overload = meter?.overload ?? false;
       _levelNotifier.value = (meter?.level ?? 0).toDouble();
       _lastTickElapsed = null;
@@ -86,7 +83,7 @@ class _McuMeterBarState extends ConsumerState<McuMeterBar>
     _lastTickElapsed = elapsed;
 
     final service = ref.read(midiServiceProvider);
-    final meter = service.mcuMeterState(widget.strip);
+    final meter = _currentMeter();
     final nowMs = service.currentStopwatchMs;
     final target =
         meter?.decayedLevelDouble(nowMs, decayMsPerSegment: 220) ?? 0.0;
@@ -120,6 +117,11 @@ class _McuMeterBarState extends ConsumerState<McuMeterBar>
       _ticker?.stop();
     }
   }
+
+  McuMeterState? _currentMeter() => _readActiveMeter(
+    ref.read(midiServiceProvider),
+    ref.read(effectiveSurfaceProtocolProvider),
+  );
 
   McuMeterState? _readActiveMeter(
     MidiService service,

@@ -10,6 +10,7 @@ import '../../core/protocol/omc_host/omc_host_message.dart';
 import '../midi_service.dart';
 import '../midi_settings_state.dart'
     show mcuRouteActiveProvider, sharedMixerStateProvider;
+import 'host_value_glide.dart';
 
 abstract final class _OmcExtColors {
   static const bg = Color(0xFF0D0F14);
@@ -188,11 +189,6 @@ class _OmcOwnedSliderState extends ConsumerState<_OmcOwnedSlider> {
         : widget.fallbackLabel;
     final valueText = !available
         ? 'UNAVAILABLE'
-        : _localNorm != null &&
-              (widget.parameter.display.isEmpty ||
-                  widget.parameter.units.isEmpty ||
-                  widget.parameter.units == '%')
-        ? '${(norm * 100).round()}%'
         : widget.parameter.display.isNotEmpty
         ? widget.parameter.display
         : '${(norm * 100).round()}%';
@@ -291,10 +287,21 @@ class _OmcOwnedSliderState extends ConsumerState<_OmcOwnedSlider> {
                           Container(
                             color: Colors.white.withValues(alpha: 0.08),
                           ),
-                          FractionallySizedBox(
-                            widthFactor: available ? norm : 0,
-                            heightFactor: 1.0,
-                            child: Container(color: _OmcExtColors.controlBlue),
+                          HostValueGlide(
+                            value: available ? norm : null,
+                            identity: (
+                              widget.domain,
+                              widget.slot,
+                              widget.paramIndex,
+                            ),
+                            snap: _localNorm != null,
+                            builder: (context, shown) => FractionallySizedBox(
+                              widthFactor: shown ?? 0,
+                              heightFactor: 1.0,
+                              child: Container(
+                                color: _OmcExtColors.controlBlue,
+                              ),
+                            ),
                           ),
                         ],
                       ),
@@ -438,11 +445,10 @@ class OmcChannelEqPage extends ConsumerWidget {
                     onPressed: isActive && routeActive && bypassAvailable
                         ? () => ref
                               .read(midiServiceProvider)
-                              .sendOmcParameterValue(
+                              .tapOmcParameterSwitch(
                                 domain: OmcHostDomain.eq,
                                 slot: MixerState.eqBypassSlot,
                                 paramIndex: 0,
-                                value14: bypassed ? 0 : 16383,
                               )
                         : null,
                     style: TextButton.styleFrom(
@@ -501,11 +507,10 @@ class OmcChannelEqPage extends ConsumerWidget {
                                 onTap: canToggleBand
                                     ? () => ref
                                           .read(midiServiceProvider)
-                                          .sendOmcParameterValue(
+                                          .tapOmcParameterSwitch(
                                             domain: OmcHostDomain.eq,
                                             slot: b,
                                             paramIndex: 0,
-                                            value14: bandOn ? 0 : 16383,
                                           )
                                     : null,
                                 child: Container(
@@ -671,11 +676,10 @@ class OmcSendsPage extends ConsumerWidget {
                                 onTap: canToggleEnable
                                     ? () => ref
                                           .read(midiServiceProvider)
-                                          .sendOmcParameterValue(
+                                          .tapOmcParameterSwitch(
                                             domain: OmcHostDomain.send,
                                             slot: s,
                                             paramIndex: 1,
-                                            value14: sendOn ? 0 : 16383,
                                           )
                                     : null,
                                 child: Container(
@@ -721,13 +725,10 @@ class OmcSendsPage extends ConsumerWidget {
                                   onTap: canTogglePrePost
                                       ? () => ref
                                             .read(midiServiceProvider)
-                                            .sendOmcParameterValue(
+                                            .tapOmcParameterSwitch(
                                               domain: OmcHostDomain.send,
                                               slot: s,
                                               paramIndex: 2,
-                                              value14: send.prePost.boolValue
-                                                  ? 0
-                                                  : 16383,
                                             )
                                       : null,
                                   child: Text(

@@ -17,6 +17,7 @@ import '../midi_settings_state.dart'
         mcuVPotRingProvider,
         sharedMixerStripProvider;
 import '../performance_ticker_mixin.dart';
+import 'host_value_glide.dart';
 
 class EndlessEncoderWidget extends ConsumerStatefulWidget {
   final int channel;
@@ -240,11 +241,16 @@ class _EndlessEncoderWidgetState extends ConsumerState<EndlessEncoderWidget>
               ref.read(midiServiceProvider).mcuVPotRing(vPot.strip!))
         : null;
     final omcPos = (sharedPan != null && sharedPan.isAvailable)
-        ? ((sharedPan.value14 / 16383.0) * 10.0).round().clamp(0, 10) + 1
+        ? (sharedPan.value14 / 16383.0) * 10.0 + 1.0
         : null;
     final panDisplayText =
-        (isOmc && sharedPan != null && sharedPan.display.isNotEmpty)
-        ? sharedPan.display
+        (isOmc &&
+            sharedPan != null &&
+            (sharedPan.isAvailable || sharedPan.display.isNotEmpty))
+        ? ControlValueFormatter.formatHostPan(
+            sharedPan.value14,
+            sharedPan.display,
+          )
         : ControlValueFormatter.formatEncoder(
             widget.payload,
             _currentValue,
@@ -317,21 +323,26 @@ class _EndlessEncoderWidgetState extends ConsumerState<EndlessEncoderWidget>
                     child: SizedBox(
                       width: effectiveSize,
                       height: effectiveSize,
-                      child: CustomPaint(
-                        painter: _LedRingPainter(
-                          value: vPot == null ? _currentValue : 0,
-                          inactiveColor: widget.continuousVPotArc
-                              ? const Color(0xFF090B0F)
-                              : const Color(0xFF0C0E12),
-                          accentColor: widget.accentColor,
-                          isVPot: vPot != null,
-                          vPotPosition: vPot != null
-                              ? (isOmc ? omcPos : vPotRing?.position)
-                              : null,
-                          vPotRingMask: vPot != null && !isOmc
-                              ? vPotRing?.ringState.segmentMask
-                              : null,
-                          continuousVPotArc: widget.continuousVPotArc,
+                      child: HostValueGlide(
+                        value: omcPos,
+                        identity: vPot?.strip,
+                        snap: _isDragging,
+                        builder: (context, omcPosition) => CustomPaint(
+                          painter: _LedRingPainter(
+                            value: vPot == null ? _currentValue : 0,
+                            inactiveColor: widget.continuousVPotArc
+                                ? const Color(0xFF090B0F)
+                                : const Color(0xFF0C0E12),
+                            accentColor: widget.accentColor,
+                            isVPot: vPot != null,
+                            vPotPosition: vPot != null
+                                ? (isOmc ? omcPosition : vPotRing?.position)
+                                : null,
+                            vPotRingMask: vPot != null && !isOmc
+                                ? vPotRing?.ringState.segmentMask
+                                : null,
+                            continuousVPotArc: widget.continuousVPotArc,
+                          ),
                         ),
                       ),
                     ),
@@ -402,7 +413,9 @@ class _LedRingPainter extends CustomPainter {
   final Color inactiveColor;
   final Color? accentColor;
   final bool isVPot;
-  final int? vPotPosition;
+
+  /// `1..11` with centre at 6. Hosts with fine feedback use the steps between.
+  final num? vPotPosition;
   final int? vPotRingMask;
   final bool continuousVPotArc;
 
@@ -441,7 +454,9 @@ class _LedRingPainter extends CustomPainter {
       final mask = vPotRingMask;
       final panColor = accentColor ?? const Color(0xFF64B5F6);
       if (continuousVPotArc) {
-        if (vPotPosition == 6 || mask == (1 << 5)) {
+        final position = vPotPosition;
+        if ((position != null && (position - 6).abs() < 0.04) ||
+            mask == (1 << 5)) {
           _dotPaint.color = panColor;
           canvas.drawCircle(
             Offset(center.dx, center.dy - panRadius),
@@ -449,7 +464,7 @@ class _LedRingPainter extends CustomPainter {
             _dotPaint,
           );
         } else {
-          int? targetPos = vPotPosition;
+          num? targetPos = vPotPosition;
           if (targetPos == null && mask != null && mask != 0) {
             for (var i = 0; i < 11; i++) {
               if ((mask & (1 << i)) != 0) {
