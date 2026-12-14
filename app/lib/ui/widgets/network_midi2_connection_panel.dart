@@ -4,6 +4,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../midi_settings_state.dart'
+    show GenericMidiRoute, McuSurfaceRoute, midiRouteBindingsProvider;
 import '../network_midi2_connection_state.dart';
 
 class NetworkMidi2ConnectionPanel extends ConsumerStatefulWidget {
@@ -25,7 +27,7 @@ class _NetworkMidi2ConnectionPanelState
   void initState() {
     super.initState();
     _connection = ref.read(networkMidi2ControllerProvider);
-    _connection.setBrowsing(true);
+    _connection.refreshDiscovery();
   }
 
   @override
@@ -52,6 +54,20 @@ class _NetworkMidi2ConnectionPanelState
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(midiRouteBindingsProvider, (prev, next) {
+      final prevVal = prev?.value;
+      final nextVal = next.value;
+      if (nextVal == null) return;
+      final genericSwitchedToNet =
+          nextVal.generic == GenericMidiRoute.network &&
+          prevVal?.generic != GenericMidiRoute.network;
+      final surfaceSwitchedToNet =
+          nextVal.surface == McuSurfaceRoute.network &&
+          prevVal?.surface != McuSurfaceRoute.network;
+      if (genericSwitchedToNet || surfaceSwitchedToNet) {
+        _connection.refreshDiscovery();
+      }
+    });
     final state = ref.watch(networkMidi2ConnectionProvider).value;
     if (state == null) return const SizedBox.shrink();
     final phase = state.phase;
@@ -96,16 +112,17 @@ class _NetworkMidi2ConnectionPanelState
     final error = _validation ?? state.error;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            'Network MIDI 2.0',
-            style: Theme.of(context).textTheme.titleSmall,
+            status,
+            style: TextStyle(
+              fontSize: 13,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
           ),
-          const SizedBox(height: 4),
-          Text(status),
           if (state.advertisedInstance case final instance?)
             Text('Advertised as $instance'),
           if (waitingForApproval) ...[
@@ -141,6 +158,7 @@ class _NetworkMidi2ConnectionPanelState
                       child: const Text('Connect'),
                     ),
             ),
+          const SizedBox(height: 8),
           Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
@@ -149,6 +167,7 @@ class _NetworkMidi2ConnectionPanelState
                   controller: _address,
                   decoration: const InputDecoration(
                     labelText: 'IPv4 or host name',
+                    isDense: true,
                   ),
                   keyboardType: TextInputType.url,
                   autocorrect: false,
@@ -159,19 +178,26 @@ class _NetworkMidi2ConnectionPanelState
                 width: 80,
                 child: TextField(
                   controller: _port,
-                  decoration: const InputDecoration(labelText: 'Port'),
+                  decoration: const InputDecoration(
+                    labelText: 'Port',
+                    isDense: true,
+                  ),
                   keyboardType: TextInputType.number,
                 ),
               ),
             ],
           ),
-          if (error != null)
+          if (error != null) ...[
+            const SizedBox(height: 6),
             Text(
               error,
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
+          ],
+          const SizedBox(height: 10),
           Wrap(
             spacing: 8,
+            runSpacing: 8,
             children: [
               FilledButton.tonal(
                 onPressed: state.lan == null ? null : _connectManually,

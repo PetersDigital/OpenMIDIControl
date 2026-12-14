@@ -11,6 +11,7 @@ import 'diagnostics/diagnostics_console.dart';
 import 'midi_service.dart';
 import 'midi_settings_state.dart';
 import 'design_system.dart';
+import 'network_midi2_connection_state.dart';
 import 'side_panel_state.dart';
 import 'widgets/network_midi2_connection_panel.dart';
 
@@ -141,268 +142,313 @@ class MidiSettingsScreen extends ConsumerWidget {
           const SizedBox(height: 24),
 
           // --- MOVED CONNECTIONS SETTINGS ---
-          Text(
+          _sectionHeader(
             'CONNECTIONS',
-            style: AppText.system(
-              color: const Color(0xFFC3C7CA),
-              fontSize: 11,
-              fontWeight: FontWeight.bold,
-              letterSpacing: 2.0,
-            ),
+            trailing: Platform.isAndroid
+                ? IconButton(
+                    icon: const Icon(Icons.refresh, size: 18),
+                    tooltip: 'Refresh Network MIDI 2.0 hosts',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => ref
+                        .read(networkMidi2ControllerProvider)
+                        .refreshDiscovery(),
+                  )
+                : null,
           ),
           const SizedBox(height: 8),
-          if (route != null)
-            ListTile(
-              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-              title: Text(
-                '${route.transport} · ${route.protocol.label}'
-                '${route.isUmp ? ' UMP' : ''}',
-              ),
-              subtitle: Text(
-                [
-                  if (route.endpointName case final name? when name.isNotEmpty)
-                    name,
-                  if (route.peerProtocol case final peer?)
-                    'Peer reports ${peer.label}',
-                  if (route.functionBlockCount case final count?)
-                    count == 1 ? '1 function block' : '$count function blocks',
-                  if (route.discovery == UmpDiscoveryStatus.waiting)
-                    'Waiting for UMP endpoint',
-                  if (route.discovery == UmpDiscoveryStatus.timedOut)
-                    'No UMP discovery reply',
-                ].join(' · '),
-              ),
-            ),
-          if (ref.watch(midiServiceProvider).midiCiDiscoveryAvailable)
-            ListTile(
-              title: const Text('Discover MIDI-CI peers'),
-              enabled: connectedDevice != null,
-              onTap: connectedDevice == null
-                  ? null
-                  : () async {
-                      final peers = await ref
-                          .read(midiServiceProvider)
-                          .discoverMidiCiPeers();
-                      if (!context.mounted) return;
-                      final message = switch (peers?.length) {
-                        null => 'MIDI-CI discovery unavailable',
-                        0 => 'No MIDI-CI peers responded',
-                        1 => 'One MIDI-CI peer responded',
-                        final int count => '$count MIDI-CI peers responded',
-                      };
-                      ScaffoldMessenger.of(
-                        context,
-                      ).showSnackBar(SnackBar(content: Text(message)));
-                    },
-            ),
-          ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-            title: const Text('Generic MIDI Route'),
-            trailing: DropdownButton<GenericMidiRoute>(
-              value: bindings?.generic,
-              items: const [
-                DropdownMenuItem(
-                  value: GenericMidiRoute.wired,
-                  child: Text('Wired'),
+          _sectionCard(
+            children: [
+              if (route != null) ...[
+                Builder(
+                  builder: (context) {
+                    final routeSubtitle = [
+                      if (route.endpointName case final name?
+                          when name.isNotEmpty)
+                        name,
+                      if (route.peerProtocol case final peer?)
+                        'Peer reports ${peer.label}',
+                      if (route.functionBlockCount case final count?)
+                        count == 1
+                            ? '1 function block'
+                            : '$count function blocks',
+                      if (route.discovery == UmpDiscoveryStatus.waiting)
+                        'Waiting for UMP endpoint',
+                      if (route.discovery == UmpDiscoveryStatus.timedOut)
+                        'No UMP discovery reply',
+                    ].join(' · ');
+                    return ListTile(
+                      dense: true,
+                      visualDensity: VisualDensity.compact,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                      title: Text(
+                        '${route.transport} · ${route.protocol.label}'
+                        '${route.isUmp ? ' UMP' : ''}',
+                      ),
+                      subtitle: routeSubtitle.isEmpty
+                          ? null
+                          : Text(routeSubtitle),
+                    );
+                  },
                 ),
-                DropdownMenuItem(
-                  value: GenericMidiRoute.network,
-                  child: Text('Network MIDI 2.0'),
-                ),
+                const Divider(height: 1, color: Color(0x14FFFFFF)),
               ],
-              onChanged: bindings == null
-                  ? null
-                  : (route) {
-                      if (route != null) {
-                        saveBinding((notifier) => notifier.setGeneric(route));
-                      }
-                    },
-            ),
-          ),
-          ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-            title: const Text('Surface (MCU) Route'),
-            subtitle:
-                surface == McuSurfaceRoute.wired ||
-                    surface == McuSurfaceRoute.network
-                ? effectiveProtocol == SurfaceProtocol.openHostProtocol
-                      ? Text(switch (omcStatus) {
-                          MixerSessionStatus.waitingForRoute =>
-                            'OMC-HP enabled · Waiting for route',
-                          MixerSessionStatus.negotiating =>
-                            'OMC-HP route open · Negotiating adapter',
-                          MixerSessionStatus.waitingForAdapter =>
-                            'OMC-HP route open · Waiting for DAW adapter',
-                          MixerSessionStatus.synchronizing =>
-                            'OMC-HP adapter connected · Synchronizing mixer',
-                          MixerSessionStatus.ready => 'OMC-HP host ready',
-                          MixerSessionStatus.recovering =>
-                            'OMC-HP recovering session',
-                          MixerSessionStatus.incompatible =>
-                            'OMC-HP incompatible adapter version',
-                          _ => 'Connect a compatible OMC-HP MIDI endpoint',
-                        })
-                      : Text(switch (mcuStatus) {
-                          McuSessionStatus.awaitingFeedback =>
-                            'MCU port open. Waiting for host feedback.',
-                          McuSessionStatus.hostResponding =>
-                            'MCU host responding',
-                          _ => 'Connect a compatible bidirectional MIDI port',
-                        })
-                : autoStatus == null
-                ? null
-                : Text(autoStatus),
-            trailing: DropdownButton<McuSurfaceRoute>(
-              value: surface,
-              items: const [
-                DropdownMenuItem(
-                  value: McuSurfaceRoute.disabled,
-                  child: Text('Disabled'),
+              if (ref.watch(midiServiceProvider).midiCiDiscoveryAvailable)
+                ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  title: const Text('Discover MIDI-CI peers'),
+                  enabled: connectedDevice != null,
+                  onTap: connectedDevice == null
+                      ? null
+                      : () async {
+                          final peers = await ref
+                              .read(midiServiceProvider)
+                              .discoverMidiCiPeers();
+                          if (!context.mounted) return;
+                          final message = switch (peers?.length) {
+                            null => 'MIDI-CI discovery unavailable',
+                            0 => 'No MIDI-CI peers responded',
+                            1 => 'One MIDI-CI peer responded',
+                            final int count => '$count MIDI-CI peers responded',
+                          };
+                          ScaffoldMessenger.of(
+                            context,
+                          ).showSnackBar(SnackBar(content: Text(message)));
+                        },
                 ),
-                DropdownMenuItem(
-                  value: McuSurfaceRoute.wired,
-                  child: Text('Wired'),
+              ListTile(
+                dense: true,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                title: const Text('Generic MIDI Route'),
+                trailing: DropdownButton<GenericMidiRoute>(
+                  value: bindings?.generic,
+                  items: const [
+                    DropdownMenuItem(
+                      value: GenericMidiRoute.wired,
+                      child: Text('Wired'),
+                    ),
+                    DropdownMenuItem(
+                      value: GenericMidiRoute.network,
+                      child: Text('Network MIDI 2.0'),
+                    ),
+                  ],
+                  onChanged: bindings == null
+                      ? null
+                      : (route) {
+                          if (route != null) {
+                            saveBinding(
+                              (notifier) => notifier.setGeneric(route),
+                            );
+                          }
+                        },
                 ),
-                DropdownMenuItem(
-                  value: McuSurfaceRoute.wiredAuto,
-                  child: Text('Wired Auto'),
-                ),
-                DropdownMenuItem(
-                  value: McuSurfaceRoute.network,
-                  child: Text('Network MIDI 2.0'),
-                ),
-              ],
-              onChanged: bindings == null
-                  ? null
-                  : (route) {
-                      if (route != null) {
-                        saveBinding((notifier) => notifier.setSurface(route));
-                      }
-                    },
-            ),
-          ),
-          if (surface == McuSurfaceRoute.wired ||
-              surface == McuSurfaceRoute.network ||
-              surface == McuSurfaceRoute.wiredAuto)
-            ListTile(
-              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-              title: const Text('Surface Protocol'),
-              subtitle: Text(
-                surface == McuSurfaceRoute.wiredAuto
-                    ? 'Wired Auto preserves Mackie Control detection'
-                    : surface == McuSurfaceRoute.network
-                    ? 'Protocol preference for Network MIDI 2.0 Surface'
-                    : 'Protocol preference for Wired Surface',
               ),
-              trailing: DropdownButton<SurfaceProtocol>(
-                value: surface == McuSurfaceRoute.wiredAuto
-                    ? SurfaceProtocol.mackieControl
-                    : surface == McuSurfaceRoute.network
-                    ? protocolBindings.network
-                    : protocolBindings.wired,
-                items: const [
-                  DropdownMenuItem(
-                    value: SurfaceProtocol.mackieControl,
-                    child: Text('Mackie Control'),
-                  ),
-                  DropdownMenuItem(
-                    value: SurfaceProtocol.openHostProtocol,
-                    child: Text('Open Host Protocol'),
-                  ),
-                ],
-                onChanged: surface == McuSurfaceRoute.wiredAuto
+              ListTile(
+                dense: true,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                title: const Text('Surface Route'),
+                subtitle:
+                    surface == McuSurfaceRoute.wired ||
+                        surface == McuSurfaceRoute.network
+                    ? effectiveProtocol == SurfaceProtocol.openHostProtocol
+                          ? Text(switch (omcStatus) {
+                              MixerSessionStatus.waitingForRoute =>
+                                'OMC-HP enabled · Waiting for route',
+                              MixerSessionStatus.negotiating =>
+                                'OMC-HP route open · Negotiating adapter',
+                              MixerSessionStatus.waitingForAdapter =>
+                                'OMC-HP route open · Waiting for DAW adapter',
+                              MixerSessionStatus.synchronizing =>
+                                'OMC-HP adapter connected · Synchronizing mixer',
+                              MixerSessionStatus.ready => 'OMC-HP host ready',
+                              MixerSessionStatus.recovering =>
+                                'OMC-HP recovering session',
+                              MixerSessionStatus.incompatible =>
+                                'OMC-HP incompatible adapter version',
+                              _ => 'Connect a compatible OMC-HP MIDI endpoint',
+                            })
+                          : Text(switch (mcuStatus) {
+                              McuSessionStatus.awaitingFeedback =>
+                                'MCU port open. Waiting for host feedback.',
+                              McuSessionStatus.hostResponding =>
+                                'MCU host responding',
+                              _ =>
+                                'Connect a compatible bidirectional MIDI port',
+                            })
+                    : autoStatus == null
                     ? null
-                    : (protocol) {
-                        if (protocol == null) return;
-                        saveProtocol((notifier) {
-                          return surface == McuSurfaceRoute.network
-                              ? notifier.setNetwork(protocol)
-                              : notifier.setWired(protocol);
-                        });
-                      },
+                    : Text(autoStatus),
+                trailing: DropdownButton<McuSurfaceRoute>(
+                  value: surface,
+                  items: const [
+                    DropdownMenuItem(
+                      value: McuSurfaceRoute.disabled,
+                      child: Text('Disabled'),
+                    ),
+                    DropdownMenuItem(
+                      value: McuSurfaceRoute.wired,
+                      child: Text('Wired'),
+                    ),
+                    DropdownMenuItem(
+                      value: McuSurfaceRoute.wiredAuto,
+                      child: Text('Wired Auto'),
+                    ),
+                    DropdownMenuItem(
+                      value: McuSurfaceRoute.network,
+                      child: Text('Network MIDI 2.0'),
+                    ),
+                  ],
+                  onChanged: bindings == null
+                      ? null
+                      : (route) {
+                          if (route != null) {
+                            saveBinding(
+                              (notifier) => notifier.setSurface(route),
+                            );
+                          }
+                        },
+                ),
               ),
-            ),
-          if (effectiveProtocol == SurfaceProtocol.openHostProtocol)
-            const Padding(
-              padding: EdgeInsets.only(left: 4, right: 4, bottom: 8),
-              child: Text(
-                'OMC-HP negotiates exclusively on the configured Surface route.',
-                style: TextStyle(color: Color(0xFFA6C9F8), fontSize: 12),
-              ),
-            ),
-          if (Platform.isAndroid) const NetworkMidi2ConnectionPanel(),
-          Builder(
-            builder: (ctx) {
-              final usbMode = ref.watch(usbModeProvider);
-              final isPeripheral = usbMode == UsbMode.peripheral;
-              return SwitchListTile(
-                dense: true,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-                title: Text(
-                  isPeripheral ? 'USB PERIPHERAL MODE' : 'USB HOST MODE',
-                  style: const TextStyle(
-                    fontFamily: 'Inter',
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
+              if (surface == McuSurfaceRoute.wired ||
+                  surface == McuSurfaceRoute.network ||
+                  surface == McuSurfaceRoute.wiredAuto)
+                ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  title: const Text('Surface Protocol'),
+                  subtitle: Text(
+                    surface == McuSurfaceRoute.wiredAuto
+                        ? 'Wired Auto preserves Mackie Control detection'
+                        : surface == McuSurfaceRoute.network
+                        ? 'Protocol preference for Network MIDI 2.0 Surface'
+                        : 'Protocol preference for Wired Surface',
+                  ),
+                  trailing: DropdownButton<SurfaceProtocol>(
+                    value: surface == McuSurfaceRoute.wiredAuto
+                        ? SurfaceProtocol.mackieControl
+                        : surface == McuSurfaceRoute.network
+                        ? protocolBindings.network
+                        : protocolBindings.wired,
+                    items: const [
+                      DropdownMenuItem(
+                        value: SurfaceProtocol.mackieControl,
+                        child: Text('Mackie Control'),
+                      ),
+                      DropdownMenuItem(
+                        value: SurfaceProtocol.openHostProtocol,
+                        child: Text('Open Host Protocol'),
+                      ),
+                    ],
+                    onChanged: surface == McuSurfaceRoute.wiredAuto
+                        ? null
+                        : (protocol) {
+                            if (protocol == null) return;
+                            saveProtocol((notifier) {
+                              return surface == McuSurfaceRoute.network
+                                  ? notifier.setNetwork(protocol)
+                                  : notifier.setWired(protocol);
+                            });
+                          },
                   ),
                 ),
-                subtitle: Text(
-                  isPeripheral
-                      ? 'Acts as a MIDI device for your PC.'
-                      : 'Connect external USB MIDI keyboards to this app.',
-                  style: TextStyle(
-                    fontFamily: 'Inter',
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    fontSize: 12,
+              if (effectiveProtocol == SurfaceProtocol.openHostProtocol)
+                const Padding(
+                  padding: EdgeInsets.only(left: 4, right: 4, bottom: 8),
+                  child: Text(
+                    'OMC-HP negotiates exclusively on the configured Surface route.',
+                    style: TextStyle(color: Color(0xFFA6C9F8), fontSize: 12),
                   ),
                 ),
-                value: isPeripheral,
-                activeThumbColor: Theme.of(
-                  context,
-                ).colorScheme.primaryContainer,
-                onChanged: (_) {
-                  final newMode = isPeripheral
-                      ? UsbMode.host
-                      : UsbMode.peripheral;
-                  ref.read(usbModeProvider.notifier).updateMode(newMode);
-                },
-              );
-            },
+            ],
           ),
-          Builder(
-            builder: (ctx) {
-              final manualSelection = ref.watch(manualPortSelectionProvider);
-              return SwitchListTile(
-                dense: true,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-                title: const Text(
-                  'MANUAL PORT SELECTION',
-                  style: TextStyle(
-                    fontFamily: 'Inter',
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
-                  ),
-                ),
-                subtitle: Text(
-                  manualSelection
-                      ? 'Showing internal virtual ports in device list.'
-                      : 'Hiding internal virtual ports (auto-routing).',
-                  style: TextStyle(
-                    fontFamily: 'Inter',
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    fontSize: 12,
-                  ),
-                ),
-                value: manualSelection,
-                activeThumbColor: Theme.of(
-                  context,
-                ).colorScheme.primaryContainer,
-                onChanged: (_) =>
-                    ref.read(manualPortSelectionProvider.notifier).toggle(),
-              );
-            },
+          if (Platform.isAndroid) ...[
+            const SizedBox(height: 16),
+            _sectionHeader('NETWORK MIDI 2.0'),
+            const SizedBox(height: 8),
+            _sectionCard(children: const [NetworkMidi2ConnectionPanel()]),
+          ],
+          const SizedBox(height: 16),
+          _sectionHeader('USB & PORT OPTIONS'),
+          const SizedBox(height: 8),
+          _sectionCard(
+            children: [
+              Builder(
+                builder: (ctx) {
+                  final usbMode = ref.watch(usbModeProvider);
+                  final isPeripheral = usbMode == UsbMode.peripheral;
+                  return SwitchListTile(
+                    dense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                    title: Text(
+                      isPeripheral ? 'USB PERIPHERAL MODE' : 'USB HOST MODE',
+                      style: const TextStyle(
+                        fontFamily: 'Inter',
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                      ),
+                    ),
+                    subtitle: Text(
+                      isPeripheral
+                          ? 'Acts as a MIDI device for your PC.'
+                          : 'Connect external USB MIDI keyboards to this app.',
+                      style: TextStyle(
+                        fontFamily: 'Inter',
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
+                    ),
+                    value: isPeripheral,
+                    activeThumbColor: Theme.of(
+                      context,
+                    ).colorScheme.primaryContainer,
+                    onChanged: (_) {
+                      final newMode = isPeripheral
+                          ? UsbMode.host
+                          : UsbMode.peripheral;
+                      ref.read(usbModeProvider.notifier).updateMode(newMode);
+                    },
+                  );
+                },
+              ),
+              const Divider(height: 1, color: Color(0x14FFFFFF)),
+              Builder(
+                builder: (ctx) {
+                  final manualSelection = ref.watch(
+                    manualPortSelectionProvider,
+                  );
+                  return SwitchListTile(
+                    dense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                    title: const Text(
+                      'MANUAL PORT SELECTION',
+                      style: TextStyle(
+                        fontFamily: 'Inter',
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                      ),
+                    ),
+                    subtitle: Text(
+                      manualSelection
+                          ? 'Showing internal virtual ports in device list.'
+                          : 'Hiding internal virtual ports (auto-routing).',
+                      style: TextStyle(
+                        fontFamily: 'Inter',
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
+                    ),
+                    value: manualSelection,
+                    activeThumbColor: Theme.of(
+                      context,
+                    ).colorScheme.primaryContainer,
+                    onChanged: (_) =>
+                        ref.read(manualPortSelectionProvider.notifier).toggle(),
+                  );
+                },
+              ),
+            ],
           ),
 
           const SizedBox(height: 12),
@@ -628,6 +674,42 @@ class MidiSettingsScreen extends ConsumerWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _sectionHeader(String title, {Widget? trailing}) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(
+          title,
+          style: AppText.system(
+            color: const Color(0xFFC3C7CA),
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+            letterSpacing: 2.0,
+          ),
+        ),
+        ?trailing,
+      ],
+    );
+  }
+
+  Widget _sectionCard({required List<Widget> children}) {
+    return Material(
+      color: const Color(0xFF14181F),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: children,
+        ),
       ),
     );
   }

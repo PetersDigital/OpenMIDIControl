@@ -11,7 +11,6 @@ enum PageTemplateId {
   factoryFaderBank,
   drumGrid4x4,
   xyAndEncoders,
-  mixerStub8Track,
   mcuMixer8Track,
 }
 
@@ -327,62 +326,12 @@ abstract final class FactoryPageTemplates {
     ],
   );
 
-  static final PageTemplate _mixerStub8Track = PageTemplate(
-    id: PageTemplateId.mixerStub8Track,
-    name: '8-Track Mixer Stub',
-    defaultPageName: '8-CH MIXER',
-    description: '8 channels with Mute, Solo, and Faders',
-    pageType: PageType.fader,
-    gridColumns: 8,
-    gridRows: 6,
-    controls: [
-      for (var i = 0; i < 8; i++) ...[
-        TemplateControlSpec(
-          idPrefix: 'mute',
-          type: ControlType.toggle,
-          defaultCc: 102,
-          channel: i,
-          customName: 'M${i + 1}',
-          payload: CcPayload(channel: i, cc: 102),
-          x: i,
-          y: 0,
-          width: 1,
-          height: 1,
-        ),
-        TemplateControlSpec(
-          idPrefix: 'solo',
-          type: ControlType.toggle,
-          defaultCc: 103,
-          channel: i,
-          customName: 'S${i + 1}',
-          payload: CcPayload(channel: i, cc: 103),
-          x: i,
-          y: 1,
-          width: 1,
-          height: 1,
-        ),
-        TemplateControlSpec(
-          idPrefix: 'ch_fader',
-          type: ControlType.fader,
-          defaultCc: 7,
-          channel: i,
-          customName: 'CH ${i + 1}',
-          payload: CcPayload(channel: i, cc: 7),
-          x: i,
-          y: 2,
-          width: 1,
-          height: 4,
-        ),
-      ],
-    ],
-  );
-
   static final PageTemplate _mcuMixer8Track = PageTemplate(
     id: PageTemplateId.mcuMixer8Track,
-    name: 'MCU 8-Track Mixer',
-    defaultPageName: 'MCU MIXER',
+    name: 'DAW Mixer',
+    defaultPageName: 'MIXER',
     description:
-        'Eight strips and master. Select MCU in MIDI Ports Configuration.',
+        'Host-synced mixer bank, Master, QC, EQ & Sends (OMC-HP / MCU)',
     pageType: PageType.fader,
     gridColumns: 9,
     gridRows: 9,
@@ -431,11 +380,10 @@ abstract final class FactoryPageTemplates {
   );
 
   static final List<PageTemplate> all = List<PageTemplate>.unmodifiable([
+    _mcuMixer8Track,
     _factoryFaderBank,
     _drumGrid4x4,
     _xyAndEncoders,
-    _mixerStub8Track,
-    _mcuMixer8Track,
   ]);
 
   static PageTemplate byId(PageTemplateId id) {

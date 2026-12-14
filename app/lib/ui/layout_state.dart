@@ -120,6 +120,10 @@ class LayoutStateNotifier extends Notifier<LayoutState> {
       _buildXyPage(),
       _buildPadsPage(),
       _buildUtilityPage(),
+      FactoryPageTemplates.byId(PageTemplateId.mcuMixer8Track).instantiatePage(
+        pageId: 'page_mixer_default',
+        idSuffix: 'default_mixer',
+      ),
     ];
   }
 

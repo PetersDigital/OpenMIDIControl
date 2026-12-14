@@ -186,6 +186,16 @@ final class NetworkMidi2ConnectionController {
     unawaited(_schedule());
   }
 
+  bool _forceDiscoveryRestart = false;
+
+  /// Restarts DNS-SD peer discovery on the active LAN.
+  void refreshDiscovery() {
+    if (_disposed) return;
+    _browseRequested = true;
+    _forceDiscoveryRestart = true;
+    unawaited(_schedule());
+  }
+
   Future<void> host() => _setTarget((
     hosting: true,
     host: null,
@@ -377,11 +387,16 @@ final class NetworkMidi2ConnectionController {
         !_background &&
         lan != null &&
         (_browseRequested || target?.peerKey != null);
-    if (_discoveryLan != null && (!shouldBrowse || _discoveryLan != lan)) {
+    if (_discoveryLan != null &&
+        (!shouldBrowse || _discoveryLan != lan || _forceDiscoveryRestart)) {
+      _forceDiscoveryRestart = false;
       await _native.invokeMethod<void>('stopDiscovery');
       _discoveryLan = null;
       _browsing = false;
       _peers.clear();
+      if (!_disposed) _changes.add(state);
+    } else if (_discoveryLan == null) {
+      _forceDiscoveryRestart = false;
     }
     if (!_current(revision)) return;
     if (shouldBrowse && _discoveryLan == null) {

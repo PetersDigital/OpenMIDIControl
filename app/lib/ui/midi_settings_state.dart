@@ -143,15 +143,18 @@ class MidiRouteBindingsNotifier extends AsyncNotifier<MidiRouteBindings> {
           ),
         );
       } else if (saved == null && ref.mounted) {
-        bindings = (
-          generic: GenericMidiRoute.wired,
-          surface: switch (prefs.get(legacyStorageKey)) {
-            'mcu' => McuSurfaceRoute.wired,
-            'auto' => McuSurfaceRoute.wiredAuto,
-            _ => McuSurfaceRoute.disabled,
-          },
-        );
-        await _save(prefs, bindings);
+        final legacy = prefs.get(legacyStorageKey);
+        if (legacy != null) {
+          bindings = (
+            generic: GenericMidiRoute.wired,
+            surface: switch (legacy) {
+              'mcu' => McuSurfaceRoute.wired,
+              'auto' => McuSurfaceRoute.wiredAuto,
+              _ => defaultMidiRouteBindings.surface,
+            },
+          );
+          await _save(prefs, bindings);
+        }
       }
     } on Exception {
       // Use the in-memory binding even if saving a migrated preference failed.

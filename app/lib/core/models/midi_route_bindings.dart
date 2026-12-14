@@ -21,12 +21,12 @@ typedef SurfaceProtocolBindings = ({
 
 const defaultMidiRouteBindings = (
   generic: GenericMidiRoute.wired,
-  surface: McuSurfaceRoute.disabled,
+  surface: McuSurfaceRoute.network,
 );
 
 const defaultSurfaceProtocolBindings = (
-  wired: SurfaceProtocol.mackieControl,
-  network: SurfaceProtocol.mackieControl,
+  wired: SurfaceProtocol.openHostProtocol,
+  network: SurfaceProtocol.openHostProtocol,
 );
 
 /// Resolves the effective Surface protocol without changing wired Auto MCU behavior.
