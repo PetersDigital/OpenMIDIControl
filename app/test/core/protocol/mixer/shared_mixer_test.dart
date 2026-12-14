@@ -12,6 +12,7 @@ import 'package:app/core/protocol/mixer/mixer_state.dart';
 import 'package:app/core/protocol/mixer/omc_host_mixer_adapter.dart';
 import 'package:app/core/protocol/mixer/surface_action_dispatcher.dart';
 import 'package:app/core/protocol/omc_host/omc_host_capabilities.dart';
+import 'package:app/core/protocol/omc_host/omc_host_coordinator.dart';
 import 'package:app/core/protocol/omc_host/omc_host_message.dart';
 import 'package:app/core/protocol/omc_host/omc_host_protocol_node.dart';
 import 'package:app/core/protocol/omc_host/omc_host_session.dart';
@@ -354,6 +355,277 @@ void main() {
         );
         expect(transportRes.rejected, isFalse);
         expect(transportRes.midiEvents.single.channel, 9);
+      },
+    );
+
+    test(
+      'OmcHostMixerAdapter & Coordinator project and protect QC, EQ & Sends parameters',
+      () {
+        final coordinator = OmcHostCoordinator();
+        coordinator.enableWaitingForRoute(nowMs: 0);
+        coordinator.onRouteEstablished(
+          sourceId: 'usb-1',
+          routeGeneration: 1,
+          nowMs: 1,
+        );
+        coordinator.takeOutboundEvents();
+
+        coordinator.handleInboundEnvelope(
+          const OmcHostEnvelope(
+            sessionId: 0,
+            sequence: 1,
+            payload: OmcWelcomePayload(
+              hostMajor: 1,
+              hostMinor: 0,
+              assignedSessionId: 42,
+              capabilities: 0x1FFF,
+              adapterName: 'Cubase 16',
+              hostVersion: '16.0.5',
+            ),
+          ),
+          nowMs: 2,
+        );
+        coordinator.handleInboundEnvelope(
+          const OmcHostEnvelope(
+            sessionId: 42,
+            sequence: 2,
+            payload: OmcSnapshotBeginPayload(
+              revision: 1,
+              stripCount: 1,
+              scopeFlags: OmcHostSnapshotScope.all,
+            ),
+          ),
+          nowMs: 3,
+        );
+        coordinator.handleInboundEnvelope(
+          const OmcHostEnvelope(
+            sessionId: 42,
+            sequence: 3,
+            payload: OmcStripStatePayload(
+              revision: 1,
+              slot: 0,
+              present: true,
+              trackId: 'tr-1',
+              title: 'Lead Vox',
+              availabilityMask: 0x3FFF,
+              flags: OmcHostStripFlag.selected,
+              volume14: 12000,
+            ),
+          ),
+          nowMs: 4,
+        );
+        coordinator.handleInboundEnvelope(
+          const OmcHostEnvelope(
+            sessionId: 42,
+            sequence: 4,
+            payload: OmcParameterStatePayload(
+              revision: 1,
+              domain: OmcHostDomain.quickControl,
+              slot: 0,
+              paramIndex: 2,
+              availability: OmcHostValueAvailability.available,
+              value14: 8192,
+              label: 'Drive',
+              display: '50%',
+              units: '%',
+            ),
+          ),
+          nowMs: 5,
+        );
+        coordinator.handleInboundEnvelope(
+          const OmcHostEnvelope(
+            sessionId: 42,
+            sequence: 5,
+            payload: OmcParameterStatePayload(
+              revision: 1,
+              domain: OmcHostDomain.quickControl,
+              slot: 1,
+              paramIndex: 0,
+              availability: OmcHostValueAvailability.available,
+              value14: 4000,
+              label: 'Cutoff',
+              display: '1.2 kHz',
+              units: 'Hz',
+            ),
+          ),
+          nowMs: 6,
+        );
+        coordinator.handleInboundEnvelope(
+          const OmcHostEnvelope(
+            sessionId: 42,
+            sequence: 6,
+            payload: OmcParameterStatePayload(
+              revision: 1,
+              domain: OmcHostDomain.eq,
+              slot: 0,
+              paramIndex: 1,
+              availability: OmcHostValueAvailability.available,
+              value14: 9000,
+              label: 'Low Freq',
+              display: '120 Hz',
+              units: 'Hz',
+            ),
+          ),
+          nowMs: 7,
+        );
+        coordinator.handleInboundEnvelope(
+          const OmcHostEnvelope(
+            sessionId: 42,
+            sequence: 7,
+            payload: OmcParameterStatePayload(
+              revision: 1,
+              domain: OmcHostDomain.send,
+              slot: 0,
+              paramIndex: 0,
+              availability: OmcHostValueAvailability.available,
+              value14: 6000,
+              label: 'Hall Verb',
+              display: '-12.0 dB',
+              units: 'dB',
+            ),
+          ),
+          nowMs: 8,
+        );
+        coordinator.handleInboundEnvelope(
+          const OmcHostEnvelope(
+            sessionId: 42,
+            sequence: 8,
+            payload: OmcSnapshotEndPayload(revision: 1, itemCount: 5),
+          ),
+          nowMs: 9,
+        );
+
+        final state = coordinator.mixerState;
+        expect(state.selectedStrip?.trackId, 'tr-1');
+        expect(state.quickControls()[2].label, 'Drive');
+        expect(state.quickControls(focused: true)[0].label, 'Cutoff');
+        expect(state.hasFocusedQuickControls, isTrue);
+        expect(state.channelEq().bands[0].frequency.display, '120 Hz');
+        expect(state.sends()[0].destination, 'Hall Verb');
+        expect(state.sends()[0].level.display, '-12.0 dB');
+
+        // Active gesture lease protects QC parameter from remote echo overwrite.
+        final owner = Object();
+        final lease = coordinator.beginGesture(
+          domain: OmcHostDomain.quickControl,
+          slot: 0,
+          paramIndex: 2,
+          owner: owner,
+          nowMs: 10,
+        );
+        expect(lease, isNotNull);
+
+        coordinator.handleInboundEnvelope(
+          OmcHostEnvelope(
+            sessionId: 42,
+            sequence: 9,
+            payload: OmcDeltaPayload(
+              revision: 2,
+              kind: OmcHostDeltaKind.parameter,
+              slot: (OmcHostDomain.quickControl.id << 4) | 0,
+              fieldOrParam: 2,
+              availability: OmcHostValueAvailability.available,
+              value14: 1000,
+              text: '10%',
+              units: '%',
+            ),
+          ),
+          nowMs: 11,
+        );
+        expect(coordinator.mixerState.quickControls()[2].value14, 8192);
+
+        // Ending gesture allows subsequent delta to update state.
+        expect(
+          coordinator.endGesture(lease: lease!, finalValue14: 11000, nowMs: 12),
+          isTrue,
+        );
+        coordinator.handleInboundEnvelope(
+          OmcHostEnvelope(
+            sessionId: 42,
+            sequence: 10,
+            payload: OmcDeltaPayload(
+              revision: 3,
+              kind: OmcHostDeltaKind.parameter,
+              slot: (OmcHostDomain.quickControl.id << 4) | 0,
+              fieldOrParam: 2,
+              availability: OmcHostValueAvailability.available,
+              value14: 11500,
+              text: '70%',
+              units: '%',
+            ),
+          ),
+          nowMs: 13,
+        );
+        expect(coordinator.mixerState.quickControls()[2].value14, 11500);
+        expect(coordinator.mixerState.quickControls()[2].display, '70%');
+
+        // Standalone PARAMETER_STATE updates label/units outside snapshots when unheld.
+        coordinator.handleInboundEnvelope(
+          const OmcHostEnvelope(
+            sessionId: 42,
+            sequence: 11,
+            payload: OmcParameterStatePayload(
+              revision: 4,
+              domain: OmcHostDomain.quickControl,
+              slot: 0,
+              paramIndex: 2,
+              availability: OmcHostValueAvailability.available,
+              value14: 12000,
+              label: 'Saturation',
+              display: '73%',
+              units: '%',
+            ),
+          ),
+          nowMs: 14,
+        );
+        expect(coordinator.mixerState.quickControls()[2].label, 'Saturation');
+        expect(coordinator.mixerState.quickControls()[2].value14, 12000);
+
+        // Distinct, collision-free 14-bit CC pairs for every QC/EQ/Send slot.
+        final seenQc = <int>{};
+        for (var s = 0; s < 2; s++) {
+          for (var p = 0; p < 8; p++) {
+            final msb = SurfaceActionDispatcher.extendedCcMsb(
+              OmcHostDomain.quickControl,
+              s,
+              p,
+            );
+            expect(msb, inInclusiveRange(16, 31));
+            expect(seenQc.add(msb!), isTrue);
+          }
+        }
+        final seenEq = <int>{};
+        for (var b = 0; b < 4; b++) {
+          for (var p = 0; p < 5; p++) {
+            final msb = SurfaceActionDispatcher.extendedCcMsb(
+              OmcHostDomain.eq,
+              b,
+              p,
+            );
+            expect(msb, inInclusiveRange(0, 20));
+            expect(seenEq.add(msb!), isTrue);
+          }
+        }
+        final eqBypassMsb = SurfaceActionDispatcher.extendedCcMsb(
+          OmcHostDomain.eq,
+          MixerState.eqBypassSlot,
+          0,
+        );
+        expect(eqBypassMsb, 20);
+        expect(seenEq.add(eqBypassMsb!), isTrue);
+
+        final seenSends = <int>{};
+        for (var s = 0; s < 8; s++) {
+          for (var p = 0; p < 4; p++) {
+            final msb = SurfaceActionDispatcher.extendedCcMsb(
+              OmcHostDomain.send,
+              s,
+              p,
+            );
+            expect(msb, inInclusiveRange(0, 31));
+            expect(seenSends.add(msb!), isTrue);
+          }
+        }
       },
     );
   });
