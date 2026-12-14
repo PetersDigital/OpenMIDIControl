@@ -654,5 +654,21 @@ function drainEnvelopes(mock) {
   mock.midiInHandlers['cc:11:33'].mOnProcessValueChange(device, 1.0);
   assert(Math.abs(mock.eqBands[0].mFreq.process() - 0.4) < 0.01, 'Selected-track switch must veto held EQ write');
 
+  // Toggling mEditorOpen / mInstrumentOpen emits live DELTA fields 10 and 11.
+  mock.bankChannels[0].mValue.mEditorOpen.emit(device, 0.0);
+  mock.bankChannels[0].mValue.mEditorOpen.emit(device, 1.0);
+  mock.bankChannels[0].mValue.mInstrumentOpen.emit(device, 0.0);
+  mock.bankChannels[0].mValue.mInstrumentOpen.emit(device, 1.0);
+  for (let i = 0; i < 6; i++) mock.driver.mOnIdle(device);
+  const editorDeltas = drainEnvelopes(mock).envelopes.filter((e) => e.type === Omc.MSG.DELTA);
+  assert(
+    editorDeltas.some((e) => e.payload.fieldOrParam === 10),
+    'mEditorOpen should emit DELTA fieldOrParam 10'
+  );
+  assert(
+    editorDeltas.some((e) => e.payload.fieldOrParam === 11),
+    'mInstrumentOpen should emit DELTA fieldOrParam 11'
+  );
+
   console.log('PASS: Cubase ES5 production driver verification passed');
 }());

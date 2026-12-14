@@ -266,6 +266,7 @@ function makeDeviceState(device) {
         metadataRx: Omc.makeLaneReceiver(Omc.METADATA_CHANNEL, 0),
         hostSession: Omc.makeHostSession(ADAPTER_NAME, DRIVER_VERSION, CAPABILITIES_MASK),
         txControlQueue: [],
+        txLiveMetaQueue: [],
         txMetadataQueue: [],
         controlMarker: 0,
         metadataMarker: 0,
@@ -276,7 +277,9 @@ function makeDeviceState(device) {
         slots: slotCaches,
         extParams: {},
         extMsb: { 10: {}, 11: {}, 12: {} },
+        extLsb: { 10: {}, 11: {}, 12: {} },
         panMsb: [null, null, null, null, null, null, null, null, null],
+        panLsb: [0, 0, 0, 0, 0, 0, 0, 0, 0],
         heldTouches: {},
         remoteWriteGuardUntilMs: {},
         pendingBankAction: null,
@@ -340,7 +343,7 @@ function nextSequence(state) {
     return s;
 }
 
-function queueEnvelope(state, channel, envelopeBytes) {
+function queueEnvelope(state, channel, envelopeBytes, isLivePriority) {
     var isControl = channel === Omc.CONTROL_CHANNEL;
     var marker = isControl ? state.controlMarker : state.metadataMarker;
     var encoded = Omc.encodeEnvelopeFrames(envelopeBytes, channel, marker, state.txTag3, 0);
@@ -350,13 +353,15 @@ function queueEnvelope(state, channel, envelopeBytes) {
         state.metadataMarker = encoded.nextMarker;
     }
     state.txTag3 = (state.txTag3 + 1) & 0x07;
-    var targetQueue = isControl ? state.txControlQueue : state.txMetadataQueue;
+    var targetQueue = isControl
+        ? state.txControlQueue
+        : (isLivePriority ? state.txLiveMetaQueue : state.txMetadataQueue);
     for (var i = 0; i < encoded.frames.length; i++) {
         targetQueue.push(encoded.frames[i]);
     }
 }
 
-function sendEnvelope(state, channel, type, payload) {
+function sendEnvelope(state, channel, type, payload, isLivePriority) {
     var sessionId = state.hostSession.sessionId();
     var bytes = Omc.encodeEnvelope({
         major: Omc.PROTOCOL_MAJOR,
@@ -368,7 +373,7 @@ function sendEnvelope(state, channel, type, payload) {
         fragmentCount: 1,
         payload: payload
     });
-    queueEnvelope(state, channel, bytes);
+    queueEnvelope(state, channel, bytes, isLivePriority);
 }
 
 function buildStripDescriptor(channel, key, isMaster) {
@@ -422,7 +427,6 @@ function buildStripDescriptor(channel, key, isMaster) {
     channel.mOnColorChange = function (device, mapping, r, g, b, a, active) {
         var state = getState(device);
         state.slots[slotIndex].colorRgba = rgbaToUint32(r, g, b, a, active);
-        emitStripFieldDelta(state, slotIndex, 2, 3, 0, '');
     };
 
     var fieldNames = Object.keys(fields);
@@ -520,6 +524,8 @@ function flagFieldIndex(field) {
     if (field === 'selected') return 7;
     if (field === 'read') return 8;
     if (field === 'write') return 9;
+    if (field === 'editor') return 10;
+    if (field === 'instrument') return 11;
     return -1;
 }
 
@@ -999,7 +1005,7 @@ function emitExtendedParameterDelta(state, cache, includeLabel) {
             label: cache.label || '',
             display: cache.display || '',
             units: cache.units || ''
-        });
+        }, true);
         return;
     }
     var packedSlot = ((cache.domain & 0x0F) << 4) | (cache.slot & 0x0F);
@@ -1012,7 +1018,7 @@ function emitExtendedParameterDelta(state, cache, includeLabel) {
         value14: cache.value14,
         text: cache.display || '',
         units: cache.units || ''
-    });
+    }, true);
 }
 
 function scopeIncludesDomain(scopeFlags, domain) {
@@ -1055,31 +1061,33 @@ function enqueueSnapshot(state, scopeFlags) {
         scopeFlags: scopeFlags || 0xFF
     });
 
-    for (i = 0; i < TOTAL_SLOTS; i++) {
-        state.slots[i].dirtyVolumeDelta = false;
-        state.slots[i].dirtyPanDelta = false;
-        var c = state.slots[i];
-        var mask = slots[i].availabilityMask;
-        var isPresent = c.trackId.length > 0;
-        sendEnvelope(state, Omc.METADATA_CHANNEL, Omc.MSG.STRIP_STATE, {
-            revision: rev,
-            slot: i,
-            present: isPresent,
-            channelType: c.channelType,
-            mixerIndex: c.mixerIndex,
-            availabilityMask: isPresent ? mask : 0,
-            flags: isPresent ? packStripFlags(c) : 0,
-            colorRgba: c.colorRgba,
-            trackId: c.trackId,
-            title: c.title,
-            volume14: c.volume14,
-            volumeDisplay: c.volumeDisplay,
-            pan14: c.pan14,
-            panDisplay: c.panDisplay
-        });
+    var itemCount = 1; // BANK_STATE
+    if ((flags & 0x01) !== 0) {
+        for (i = 0; i < TOTAL_SLOTS; i++) {
+            state.slots[i].dirtyVolumeDelta = false;
+            state.slots[i].dirtyPanDelta = false;
+            var c = state.slots[i];
+            var mask = slots[i].availabilityMask;
+            var isPresent = c.trackId.length > 0;
+            sendEnvelope(state, Omc.METADATA_CHANNEL, Omc.MSG.STRIP_STATE, {
+                revision: rev,
+                slot: i,
+                present: isPresent,
+                channelType: c.channelType,
+                mixerIndex: c.mixerIndex,
+                availabilityMask: isPresent ? mask : 0,
+                flags: isPresent ? packStripFlags(c) : 0,
+                colorRgba: c.colorRgba,
+                trackId: c.trackId,
+                title: c.title,
+                volume14: c.volume14,
+                volumeDisplay: c.volumeDisplay,
+                pan14: c.pan14,
+                panDisplay: c.panDisplay
+            });
+            itemCount++;
+        }
     }
-
-    var itemCount = BASE_SNAPSHOT_ITEM_COUNT;
     for (i = 0; i < extParamDefs.length; i++) {
         if (!scopeIncludesDomain(flags, extParamDefs[i].domain)) continue;
         var pCache = getOrCreateExtParamCache(state, extParamDefs[i]);
@@ -1113,13 +1121,16 @@ function enqueueSnapshot(state, scopeFlags) {
         selectedTrackId: state.bank.selectedTrackId
     });
 
-    sendEnvelope(state, Omc.METADATA_CHANNEL, Omc.MSG.TRANSPORT_STATE, {
-        revision: rev,
-        flags: packTransportFlags(state.transport),
-        bpmX100: state.transport.bpmX100,
-        timeString: state.transport.timeString,
-        timeFormat: state.transport.timeFormat
-    });
+    if ((flags & 0x02) !== 0) {
+        sendEnvelope(state, Omc.METADATA_CHANNEL, Omc.MSG.TRANSPORT_STATE, {
+            revision: rev,
+            flags: packTransportFlags(state.transport),
+            bpmX100: state.transport.bpmX100,
+            timeString: state.transport.timeString,
+            timeFormat: state.transport.timeFormat
+        });
+        itemCount++;
+    }
 
     sendEnvelope(state, Omc.METADATA_CHANNEL, Omc.MSG.SNAPSHOT_END, {
         revision: rev,
@@ -1164,7 +1175,7 @@ function emitStripFieldDelta(state, slot, fieldOrParam, availability, value14, t
         value14: value14,
         text: text || '',
         units: fieldOrParam === 0 ? 'dB' : ''
-    });
+    }, true);
 }
 
 function triggerSurfaceAction(state, key) {
@@ -1280,6 +1291,7 @@ function handleInboundEnvelope(state, channel, envelope) {
         if (resHello.accepted) {
             nextSessionId = nextSessionId >= 65535 ? 1 : nextSessionId + 1;
             state.txControlQueue = [];
+            state.txLiveMetaQueue = [];
             state.txMetadataQueue = [];
             state.heldTouches = {};
             state.remoteWriteGuardUntilMs = {};
@@ -1422,16 +1434,19 @@ for (var slotCh = 0; slotCh < TOTAL_SLOTS; slotCh++) {
         panMsbIn.mOnProcessValueChange = function (device, normalized) {
             var state = getState(device);
             state.panMsb[ch] = normalizeTo7(normalized);
+            if (state.hostSession.sessionId() === 0) return;
+            var lsb = state.panLsb[ch] == null ? 0 : state.panLsb[ch];
+            applyContinuousWrite(state, DOMAIN.MIXER, ch, 1, ((state.panMsb[ch] & 0x7F) << 7) | (lsb & 0x7F));
         };
 
         var panLsbIn = driver.mSurface.makeCustomValueVariable('OMC-HP pan lsb ch' + ch);
         panLsbIn.mMidiBinding.setInputPort(input).bindToControlChange(ch, PAN_LSB_CC);
         panLsbIn.mOnProcessValueChange = function (device, normalized) {
             var state = getState(device);
+            state.panLsb[ch] = normalizeTo7(normalized);
             if (state.hostSession.sessionId() === 0) return;
             var msb = state.panMsb[ch] == null ? 64 : state.panMsb[ch];
-            var lsb = normalizeTo7(normalized);
-            applyContinuousWrite(state, DOMAIN.MIXER, ch, 1, ((msb & 0x7F) << 7) | (lsb & 0x7F));
+            applyContinuousWrite(state, DOMAIN.MIXER, ch, 1, ((msb & 0x7F) << 7) | (state.panLsb[ch] & 0x7F));
         };
 
         function bindStripNote(note, field, isToggle, onPressFn) {
@@ -1464,6 +1479,8 @@ for (var slotCh = 0; slotCh < TOTAL_SLOTS; slotCh++) {
         bindStripNote(STRIP_BUTTON.LISTEN, 'listen', true);
         bindStripNote(STRIP_BUTTON.EDITOR, 'editor', true);
         bindStripNote(STRIP_BUTTON.INSTRUMENT, 'instrument', true);
+        bindStripNote(STRIP_BUTTON.AUTOMATION_READ, 'read', true);
+        bindStripNote(STRIP_BUTTON.AUTOMATION_WRITE, 'write', true);
         bindStripNote(STRIP_BUTTON.VPOT_PRESS, 'pan', false, function (state) {
             applyContinuousWrite(state, DOMAIN.MIXER, ch, 1, 8192);
         });
@@ -1491,9 +1508,12 @@ function bindTransportNote(note, actionName) {
         }
         var tBinding = transportSurfaces[note];
         if (!tBinding || typeof tBinding.surface.setProcessValue !== 'function') return;
-        tBinding.surface.setProcessValue(device, 1);
-        if (note === TRANSPORT_ACTION.STOP || note === TRANSPORT_ACTION.PLAY) {
-            tBinding.surface.setProcessValue(device, 0);
+        if (note === TRANSPORT_ACTION.RECORD) {
+            tBinding.surface.setProcessValue(device, state.transport.recording ? 0 : 1);
+        } else if (note === TRANSPORT_ACTION.CYCLE) {
+            tBinding.surface.setProcessValue(device, state.transport.cycle ? 0 : 1);
+        } else {
+            tBinding.surface.setProcessValue(device, 1);
         }
     };
 }
@@ -1520,6 +1540,10 @@ function bindExtendedCcChannel(channel, domain, minMsbCc, maxMsbCc, decodeFn) {
             msbIn.mOnProcessValueChange = function (device, normalized) {
                 var state = getState(device);
                 state.extMsb[channel][msbCc] = normalizeTo7(normalized);
+                if (state.hostSession.sessionId() === 0) return;
+                var lsbVal = state.extLsb[channel][msbCc] == null ? 0 : state.extLsb[channel][msbCc];
+                var val14 = ((state.extMsb[channel][msbCc] & 0x7F) << 7) | (lsbVal & 0x7F);
+                applyContinuousWrite(state, domain, target.slot, target.paramIndex, val14);
             };
 
             var lsbCc = msbCc + 32;
@@ -1529,10 +1553,10 @@ function bindExtendedCcChannel(channel, domain, minMsbCc, maxMsbCc, decodeFn) {
             lsbIn.mMidiBinding.setInputPort(input).bindToControlChange(channel, lsbCc);
             lsbIn.mOnProcessValueChange = function (device, normalized) {
                 var state = getState(device);
+                state.extLsb[channel][msbCc] = normalizeTo7(normalized);
                 if (state.hostSession.sessionId() === 0) return;
                 var msbVal = state.extMsb[channel][msbCc] == null ? 0 : state.extMsb[channel][msbCc];
-                var lsbVal = normalizeTo7(normalized);
-                var val14 = ((msbVal & 0x7F) << 7) | (lsbVal & 0x7F);
+                var val14 = ((msbVal & 0x7F) << 7) | (state.extLsb[channel][msbCc] & 0x7F);
                 applyContinuousWrite(state, domain, target.slot, target.paramIndex, val14);
             };
         }(ccIdx));
@@ -1637,6 +1661,17 @@ driver.mOnIdle = function (device) {
         state.lastMeterTxMs = tNow;
         for (var m = 0; m < TOTAL_SLOTS; m++) {
             var slotCache = state.slots[m];
+            var meterSv = slots[m].surfaces.meter;
+            if (meterSv) {
+                var polledMeter = safeCall(meterSv, 'getProcessValue', [device]);
+                if (typeof polledMeter === 'number') {
+                    var polled7 = normalizeTo7(polledMeter);
+                    if (polled7 !== slotCache.meter7) {
+                        slotCache.meter7 = polled7;
+                        slotCache.dirtyMeter = true;
+                    }
+                }
+            }
             if (slotCache.dirtyMeter) {
                 slotCache.dirtyMeter = false;
                 sendCc(device, METER_CHANNEL, m + 1, slotCache.meter7);
@@ -1649,7 +1684,7 @@ driver.mOnIdle = function (device) {
     }
 
     // Flush change-driven transport & bank deltas when no full snapshot is inflight.
-    if (state.hostSession.sessionId() !== 0 && !state.activeSnapshot) {
+    if (state.hostSession.sessionId() !== 0) {
         if (state.dirtyTransport) {
             state.dirtyTransport = false;
             sendEnvelope(state, Omc.METADATA_CHANNEL, Omc.MSG.TRANSPORT_STATE, {
@@ -1658,7 +1693,7 @@ driver.mOnIdle = function (device) {
                 bpmX100: state.transport.bpmX100,
                 timeString: state.transport.timeString,
                 timeFormat: state.transport.timeFormat
-            });
+            }, true);
         }
         if (state.dirtyBank && !hasAnyActiveTouch(state)) {
             state.dirtyBank = false;
@@ -1669,7 +1704,7 @@ driver.mOnIdle = function (device) {
                 followLocked: state.bank.followLocked,
                 selectedSlot: state.bank.selectedSlot,
                 selectedTrackId: state.bank.selectedTrackId
-            });
+            }, true);
         }
     }
 
@@ -1680,19 +1715,19 @@ driver.mOnIdle = function (device) {
         }
     }
 
-    // Drain coalesced continuous parameter/display deltas only after metadata bursts & sweeps settle.
+    // Drain coalesced continuous parameter/display deltas after an 80 ms settle window.
     if (state.hostSession.sessionId() !== 0 && !state.activeSnapshot &&
-        !state.txMetadataQueue.length && state.pendingSnapshotDelayIdles === 0) {
+        state.pendingSnapshotDelayIdles === 0) {
         for (var ds = 0; ds < TOTAL_SLOTS; ds++) {
             var dCache = state.slots[ds];
             if (dCache.dirtyVolumeDelta &&
-                tNow - dCache.lastVolumeMoveMs >= 180 &&
+                tNow - dCache.lastVolumeMoveMs >= 80 &&
                 !isEchoGuarded(state, DOMAIN.MIXER, ds, 0, tNow)) {
                 dCache.dirtyVolumeDelta = false;
                 emitStripFieldDelta(state, ds, 0, 3, dCache.volume14, dCache.volumeDisplay);
             }
             if (dCache.dirtyPanDelta &&
-                tNow - dCache.lastPanMoveMs >= 180 &&
+                tNow - dCache.lastPanMoveMs >= 80 &&
                 !isEchoGuarded(state, DOMAIN.MIXER, ds, 1, tNow)) {
                 dCache.dirtyPanDelta = false;
                 emitStripFieldDelta(state, ds, 1, 3, dCache.pan14, dCache.panDisplay);
@@ -1703,7 +1738,7 @@ driver.mOnIdle = function (device) {
             var ep = state.extParams[extKeys[ek]];
             if (ep.dirtyDelta &&
                 (ep.isToggle ||
-                    (tNow - ep.lastMoveMs >= 180 &&
+                    (tNow - ep.lastMoveMs >= 80 &&
                         !isEchoGuarded(state, ep.domain, ep.slot, ep.paramIndex, tNow)))) {
                 var incLabel = ep.dirtyLabel;
                 ep.dirtyDelta = false;
@@ -1713,8 +1748,15 @@ driver.mOnIdle = function (device) {
         }
     }
 
-    // Drain metadata frames at bounded per-idle rate to protect real-time latency.
+    // Drain priority live metadata frames first, then bulk snapshot frames within MAX_FRAMES_PER_IDLE.
     var sentFrames = 0;
+    while (state.txLiveMetaQueue.length && sentFrames < MAX_FRAMES_PER_IDLE) {
+        var liveFrame = state.txLiveMetaQueue.shift();
+        for (var lfIdx = 0; lfIdx < liveFrame.length; lfIdx++) {
+            sendWord(device, liveFrame[lfIdx]);
+        }
+        sentFrames++;
+    }
     while (state.txMetadataQueue.length && sentFrames < MAX_FRAMES_PER_IDLE) {
         var metaFrame = state.txMetadataQueue.shift();
         for (var fIdx = 0; fIdx < metaFrame.length; fIdx++) {
