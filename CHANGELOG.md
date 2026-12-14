@@ -6,6 +6,26 @@ The format is based on **Keep a Changelog**, and this project adheres to **Seman
 
 ## [Unreleased]
 
+### Added
+
+- Host moves of faders, pan, Quick Controls, EQ and Sends are drawn evenly between the few values per second that Cubase delivers.
+- Live host text and units while dragging, single-unit pan readout, and held `FF`/`Rew` on Open Host Protocol sessions.
+
+### Changed
+
+- The Cubase script paces output on frame confirmations and loads a bank or page in about 0.2–0.4 s.
+- The app repeats its handshake every second, so track names appear soon after Cubase starts.
+
+### Fixed
+
+- A wired USB connect or disconnect no longer silences a running Network MIDI surface session.
+- Reloading scripts in Cubase keeps the OpenMIDIControl surface attached.
+- Pan, Quick Controls, EQ and Sends follow mouse drags in Cubase instead of updating only at the end.
+- Rapid button taps keep press and release far enough apart for Cubase to see both.
+- Selecting a track no longer steps through mixer pages while the bank is moving.
+- Switching Sends no longer reloads the whole mixer bank.
+- Strip button lamps, including track select, no longer stay on the previous state when the selection or a track name changes.
+
 [Full Changelog](https://github.com/PetersDigital/OpenMIDIControl/compare/v0.6.1...HEAD)
 
 ## [0.6.1] - 2026-12-12

@@ -39,12 +39,49 @@ On a dedicated Surface endpoint, `CC 102–119` on `Ch 15` (`lane 0`) and `Ch 16
 - **Dual-route mode (recommended):** Generic MIDI runs on its own endpoint (e.g., USB) and OMC-HP Surface runs on a separate endpoint (e.g., Network MIDI 2.0). Identical CC/channel numbers on the Generic endpoint remain unrestricted.
 - **Shared single-endpoint mode:** When Generic MIDI and OMC-HP share one physical endpoint and UMP group, `CC 102–119` on channels `15–16` (`14–15`), channels `1–10` (`0–9`) strip/transport addresses, and channel `14` (`13`) metering CCs are reserved; conflicting Generic mappings must be rejected with a clear settings warning.
 
+### 1.4 Raw Strip & Transport Switch/LED Map
+
+Button presses and live LED feedback on `Ch 1–10` use raw 3-byte `Note On`/`Note Off` (`0x90` / `0x80`) messages directly (`velocity > 0` = ON, `velocity == 0` = OFF) rather than 14-CC framed `DELTA` envelopes. This eliminates framing overhead for instant tactile/LED response while `STRIP_STATE` and `TRANSPORT_STATE` snapshots remain authoritative on initial sync and bank switches.
+
+- **Channels 1–9 (wire `0–8`, Strips `0–7` + Master `8`):**
+  - `0`: `recordArm`
+  - `1`: `solo`
+  - `2`: `mute`
+  - `3`: `select`
+  - `4`: `monitor`
+  - `5`: `listen`
+  - `6`: `editorOpen`
+  - `7`: `instrumentOpen`
+  - `8`: `vPotPress` (pan center/reset; clip reset is reliable `ACTION_CODE 1`)
+  - `9`: `automationRead`
+  - `10`: `automationWrite`
+- **Channel 10 (wire `9`, Global Transport & Navigation):**
+  - `0`: `play` (LED)
+  - `1`: `stop` (LED)
+  - `2`: `record` (LED)
+  - `3`: `cycle` (LED)
+  - `4–13`: rewind, fast-forward, bank/channel/marker/punch/click triggers (`0..3` carry live transport LED feedback).
+
+Holding a button keeps its note on, so transport keys such as rewind and fast-forward run until release.
+
+### 1.5 Extended Parameters (`Ch 11–13`)
+
+- Values travel both ways as 14-bit pairs: MSB on `CC 0–31`, LSB on the same controller `+ 32`. Hosts stream these live while a value moves.
+- **On/off parameters** (EQ band and bypass, Send enable and pre/post) are buttons, not absolute values. The app sends a press (`16383`) and then a release (`0`). The host flips its own current state when the MSB rises, ignores the LSB and the release, and reports the result on the same address.
+
+### 1.6 Edge Spacing
+
+Some hosts, Cubase included, keep only the newest value per address within one processing tick. A press and release that arrive together look like a lone release. Senders must leave at least `45 ms` between edges on one address; other addresses are unaffected.
+
+> [!NOTE]
+> On MIDI 2.0 Channel Voice (`MT=0x4`) Note On/Off UMPs, velocity is carried in the 16-bit `word1 >>> 16` field (`noteVelocity16`), not in `word0 & 0xFF` (`attributeType`).
+
 ---
 
 ## 2. Four Traffic Classes & Scheduling Rules
 
 1. **Reliable Control (`Ch 15`, `lane 0`):** Session handshake, `GESTURE_BEGIN`/`GESTURE_END`, discrete `ACTION`, `ACK`/`NACK`, `PING`/`PONG`, `GOODBYE`. Preempts metadata queuing; `GESTURE_END` / release is flushed immediately without waiting for active metadata retries.
-2. **Reliable Metadata (`Ch 16`, `lane 1`):** `SNAPSHOT_REQUEST`, `SNAPSHOT_BEGIN`, `STRIP_STATE`, `PARAMETER_STATE`, `TRANSPORT_STATE`, `BANK_STATE`, `SNAPSHOT_END`, `DELTA`. Bounded to `4096` bytes per assembled message; one outstanding reliable message per logical lane initially.
+2. **Reliable Metadata (`Ch 16`, `lane 1`):** `SNAPSHOT_REQUEST`, `SNAPSHOT_BEGIN`, `STRIP_STATE`, `PARAMETER_STATE`, `TRANSPORT_STATE`, `BANK_STATE`, `SNAPSHOT_END`, `DELTA`. Bounded to `4096` bytes per assembled message; one outstanding reliable message per logical lane initially. Host adapters prioritize a live metadata queue (e.g., user-triggered `BANK_STATE` and live `DELTA`s) ahead of bulk snapshot streaming, and scoped on-demand `SNAPSHOT_REQUEST` (`scopeFlags`) lets the client fetch `mixer | transport` on bank switches and `quickControls`/`eq`/`sends` on demand when switching sub-pages. Over Network MIDI 2.0 (`M2-124-UM`), `NetworkMidi2Session` uses a `512`-slot UDP reorder/replay window, allowing host adapters to keep up to `16` CC frames (`224` CCs) in flight without triggering UDP session resets. The Cubase adapter sends the next frames as the app's `FRAME_ACK`s arrive, because Cubase runs `mOnIdle` only about every 110 ms. One `FRAME_ACK` covers every earlier frame, and idle ticks release the window after 80 ms if confirmations are lost. Only `BANK_STATE` names the selected track; SELECT lamps change just the strip.
 3. **Continuous Controls (`Ch 1–9`, `Ch 11–13`):** 14-bit Pitch Bend (`0..16383`) for faders and 14-bit `CC 10` (MSB) + `CC 42` (LSB) pairs for pan. Intermediate values coalesce; final values (`isFinal = true`) flush immediately. Incomplete or stale MSB/LSB pairs are discarded.
 4. **Transient Feedback (`Ch 14`):** Single-CC meters (`CC 1–9`) and clip indicators (`CC 10–18`). Best-effort, zero metadata allocation, independent of snapshot completeness.
 
@@ -70,6 +107,7 @@ Each CC frame encodes **9 bytes** `[b0..b8]` into 12 × 6-bit symbols (`CC 102..
 3. **Link-layer Validation:**
    - A receiver accepts a CC frame only if `FRAME_BEGIN` and `FRAME_END` markers match, all 12 symbols arrived with `(ccVal >> 6) == (frameMarker & 1)`, `chunkLen <= 7`, and `b8 == crc8(frameMarker, b[0..7])`.
    - On success, emit `FRAME_ACK` (`CC 116 = frameMarker`). On incomplete or CRC-8 failure, emit `FRAME_NACK` (`CC 117 = frameMarker`).
+   - The app sends one frame per lane and waits for its `FRAME_ACK` before the next, for at most `120 ms`, so a lost ACK never stalls the lane. A `FRAME_NACK` drops the unsent rest of that message and retries it once. Only `CC 102–115` on `Ch 15–16` wait; `CC 116–117` and all raw voice messages are sent immediately.
 4. **Message Reassembly:**
    - `isFirst == 1` starts/resets the lane buffer and records `txTag3`.
    - Subsequent frames must have `isFirst == 0`, matching `txTag3`, and total assembled size `<= 4096` bytes.
@@ -136,4 +174,6 @@ All multi-byte integers in the message envelope are **unsigned big-endian** (unl
 - **Sequence wrap-around:** Sequences use unsigned 16-bit arithmetic (`0..65535`). Modular distance `(a - b) & 0xFFFF` distinguishes fresh advances (`1..32767`) from stale/replayed sequences.
 - **Action deduplication:** Discrete `ACTION` / `GESTURE_BEGIN` / `GESTURE_END` operations are deduplicated per `(sessionId, sequence)`. A replayed `(sessionId, sequence)` returns `ACK(status = duplicate)` without re-executing side effects.
 - **Bounded retries:** Each reliable lane keeps at most one unacknowledged message outstanding, tracks monotonic timestamps (`Stopwatch`), retries on `FRAME_NACK` or timeout with bounded backoff, and declares retry exhaustion after the configured attempt cap.
-- **Snapshot atomicity:** A receiver stages `STRIP_STATE`, `PARAMETER_STATE`, `BANK_STATE`, and `TRANSPORT_STATE` between `SNAPSHOT_BEGIN(revision)` and `SNAPSHOT_END(revision, itemCount)`, buffers matching-revision `DELTA`s, and commits only when `itemCount` matches and `SNAPSHOT_END` validates.
+- **`SNAPSHOT_REQUEST` reasons:** `0` initial, `1` route reconnect, `2` adapter reload, `3` bank change, `4` revision gap, `5` foreground recovery, `6` domain load. Strip edits pause during a bank change, because their targets are moving. A domain load leaves the mixer usable.
+- **Live text:** `DELTA` and `PARAMETER_STATE` carry display text during a move, at most every `60 ms` per control. The raw voice value is authoritative: receivers apply only the text while a control is held or was moved within the last `350 ms`.
+- **Snapshot atomicity:** A receiver stages `STRIP_STATE`, `PARAMETER_STATE`, `BANK_STATE`, and `TRANSPORT_STATE` between `SNAPSHOT_BEGIN(revision)` and `SNAPSHOT_END(revision, itemCount)`, buffers matching-revision `DELTA`s, and commits only when `itemCount` matches and `SNAPSHOT_END` validates. `SNAPSHOT_BEGIN` and `SNAPSHOT_END` preserve `scopeFlags` so scoped snapshots merge only their requested domains without clearing unrelated domains (for example, `+8 BANK` with `mixer | transport` preserves cached QC/EQ/Sends until refreshed).

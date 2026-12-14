@@ -11,8 +11,13 @@
 **MIDI 2.0 (Emerging Standard for Cubase 15+):**
 
 - [Microsoft MIDI 2.0 Documentation](https://microsoft.github.io/MIDI/) — Windows 11 2026 rollout, UMP protocol
+- [Windows MIDI Services Knowledge Base](https://microsoft.github.io/MIDI/kb/) — Network MIDI 2.0 (`M2-124-UM`), loopback, and MIDI 1.0 ↔ UMP translation architecture
 - [Microsoft MIDI SDK & API Reference](https://microsoft.github.io/MIDI/sdk-reference/) — Native Windows MIDI 2.0 implementation
 - [Microsoft MIDI GitHub](https://github.com/microsoft/MIDI) — Open-source MIDI 2.0 SDK for Windows
+- [midi2-dev/NetworkMIDI2](https://github.com/midi2-dev/NetworkMIDI2) — Open-source Network MIDI 2.0 (UDP) protocol reference implementation
+- [tiwai/amidi2net](https://github.com/tiwai/amidi2net) — Linux ALSA Network MIDI 2.0 bridge
+- [oscaracena/net-midi-vd](https://github.com/oscaracena/net-midi-vd) — Virtual device daemon for Network MIDI 2.0
+- [midi2-dev/KissBox_NetworkUMP_Wireshark_Plugin](https://github.com/midi2-dev/KissBox_NetworkUMP_Wireshark_Plugin) — Wireshark dissector for Network MIDI 2.0 UMP packet inspection
 - [Windows MIDI Services (WinRT) Multi-Client](https://midi.org/midi-2-0-coming-to-windows-11) — Confirmation of native multi-client support in MIDI 2.0
 - [Windows 11 MIDI Boost (Feb 2026)](https://blogs.windows.com/windowsexperience/2026/02/17/making-music-with-midi-just-got-a-real-boost-in-windows-11/) — Latest performance updates for WinRT MIDI
 - [Cubase 15 New Features: RPN/NRPN Support](https://www.steinberg.help/r/cubase-pro/15.0/en/cubase_nuendo/topics/new_features/new_features.html) — Cubase MIDI 2.0 RPN/NRPN extensions overview
@@ -22,6 +27,10 @@
 **Cubase MIDI Remote API v1 (Official):**
 
 - [Steinberg MIDI Remote API Documentation](https://steinbergmedia.github.io/midiremote_api_doc/) — Official GitHub Pages reference
+- [steinbergmedia/midiremote-userscripts](https://github.com/steinbergmedia/midiremote-userscripts) — Official community MIDI Remote script examples
+- [bjoluc/cubase-mcu-midiremote](https://github.com/bjoluc/cubase-mcu-midiremote) — Reference Mackie Control / Cubase MIDI Remote implementation (origin of the Steinberg Forum #842187 double-binding workaround)
+- [Steinberg Forum #842187 (mSolo/mRecordEnable binding quirk)](https://forums.steinberg.net/t/midi-remote-api-bug-with-msolo-mrecordenable/842187) — Workaround for preserving `mOnTitleChange`/`mOnColorChange` on mixer bank channels
+- **Manufacturer Reference Patterns (`references/cubase/`):** Inspected Novation Launchkey MK4, Launch Control XL 3, `common/screen.js` (`mOnIdle` display coalescing), and Arturia MiniLab 3 (`makeValueBinding(...).setTypeToggle()`, raw 3-byte Note/CC LED feedback, and port-name filtering).
 - [API Version History](https://steinbergmedia.github.io/midiremote_api_doc/versions) — v1.1+ introduces Direct Access (`getParameterTitle`, `getParameterDisplayValue`)
 - [AI Integration & Scripting Gap](https://forums.steinberg.net/t/full-scripting-api-for-cubase-the-ai-integration-gap-is-now-a-competitive-threat/1026258/62) — Discussion on Cubase 15 technical limits and performance
 - [SysEx Logging Workaround](https://forums.steinberg.net/t/sending-logs-as-a-sysex-to-an-html-based-utility/1006723) — Pattern for streaming Cubase script metadata to external consoles
