@@ -106,6 +106,13 @@ class _OmcOwnedSliderState extends ConsumerState<_OmcOwnedSlider> {
   int? _pointerId;
   SurfaceGestureLease? _lease;
   double? _localNorm;
+  MidiService? _midiService;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _midiService = ref.read(midiServiceProvider);
+  }
 
   @override
   void didUpdateWidget(covariant _OmcOwnedSlider oldWidget) {
@@ -123,28 +130,26 @@ class _OmcOwnedSliderState extends ConsumerState<_OmcOwnedSlider> {
   @override
   void dispose() {
     if (_lease != null) {
-      _releaseTouch(cancelled: true);
+      _releaseTouch(cancelled: true, disposing: true);
     }
     super.dispose();
   }
 
-  void _releaseTouch({required bool cancelled}) {
+  void _releaseTouch({required bool cancelled, bool disposing = false}) {
     final lease = _lease;
     final val = ((_localNorm ?? widget.parameter.normalized) * 16383)
         .round()
         .clamp(0, 16383);
     _pointerId = null;
     _lease = null;
-    if (lease != null && mounted) {
-      ref
-          .read(midiServiceProvider)
-          .endOmcParameterGesture(
-            lease: lease,
-            finalValue14: val,
-            cancelled: cancelled,
-          );
+    if (lease != null) {
+      _midiService?.endOmcParameterGesture(
+        lease: lease,
+        finalValue14: val,
+        cancelled: cancelled,
+      );
     }
-    if (mounted && _localNorm != null) {
+    if (!disposing && mounted && _localNorm != null) {
       setState(() => _localNorm = null);
     } else {
       _localNorm = null;
@@ -183,6 +188,11 @@ class _OmcOwnedSliderState extends ConsumerState<_OmcOwnedSlider> {
         : widget.fallbackLabel;
     final valueText = !available
         ? 'UNAVAILABLE'
+        : _localNorm != null &&
+              (widget.parameter.display.isEmpty ||
+                  widget.parameter.units.isEmpty ||
+                  widget.parameter.units == '%')
+        ? '${(norm * 100).round()}%'
         : widget.parameter.display.isNotEmpty
         ? widget.parameter.display
         : '${(norm * 100).round()}%';
@@ -198,14 +208,14 @@ class _OmcOwnedSliderState extends ConsumerState<_OmcOwnedSlider> {
                 ? null
                 : (event) {
                     if (_pointerId != null) return;
-                    final lease = ref
-                        .read(midiServiceProvider)
-                        .beginOmcParameterGesture(
-                          domain: widget.domain,
-                          slot: widget.slot,
-                          paramIndex: widget.paramIndex,
-                          owner: _owner,
-                        );
+                    final midi = ref.read(midiServiceProvider);
+                    _midiService = midi;
+                    final lease = midi.beginOmcParameterGesture(
+                      domain: widget.domain,
+                      slot: widget.slot,
+                      paramIndex: widget.paramIndex,
+                      owner: _owner,
+                    );
                     if (lease == null) return;
                     _pointerId = event.pointer;
                     _lease = lease;

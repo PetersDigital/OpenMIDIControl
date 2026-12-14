@@ -189,9 +189,13 @@ final class OmcHostLaneFrameAcked extends OmcHostLaneEvent {
 }
 
 final class OmcHostLaneFrameNacked extends OmcHostLaneEvent {
-  const OmcHostLaneFrameNacked(this.marker);
+  const OmcHostLaneFrameNacked(
+    this.marker, {
+    this.channel = OmcHostCcConstants.controlChannel,
+  });
 
   final int marker;
+  final int channel;
 }
 
 final class OmcHostLaneLinkFeedback extends OmcHostLaneEvent {
@@ -232,7 +236,7 @@ final class OmcHostCcLaneReceiver {
       return OmcHostLaneFrameAcked(v);
     }
     if (cc == OmcHostCcConstants.frameNackCc) {
-      return OmcHostLaneFrameNacked(v);
+      return OmcHostLaneFrameNacked(v, channel: channel);
     }
     if (cc == OmcHostCcConstants.beginCc) {
       _activeMarker = v;

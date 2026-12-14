@@ -393,8 +393,16 @@ final class OmcHostCoordinator {
           _outbound.add(MidiEvent(replyUmp, nowMs, isFinal: true));
         }
       case OmcHostLaneFrameAcked():
-      case OmcHostLaneFrameNacked():
         break;
+      case OmcHostLaneFrameNacked(:final channel):
+        final lane = channel == OmcHostCcConstants.controlChannel
+            ? OmcHostLane.control
+            : OmcHostLane.metadata;
+        final retry = session.retryLaneImmediately(lane, nowMs, group: _group);
+        _enqueueUmpWords(retry.retryUmp, nowMs);
+        for (final sessionEvent in retry.events) {
+          _handleSessionEvent(sessionEvent, nowMs: nowMs);
+        }
     }
   }
 
@@ -671,7 +679,8 @@ final class OmcHostCoordinator {
         _stateChanged = true;
         session.enqueue(
           const OmcSnapshotRequestPayload(
-            scopeFlags: OmcHostSnapshotScope.all,
+            scopeFlags:
+                OmcHostSnapshotScope.mixer | OmcHostSnapshotScope.transport,
             reason: OmcHostSyncReason.initial,
           ),
         );

@@ -1463,7 +1463,11 @@ class MidiService {
   void tapMcuSwitch(McuActionPayload target) {
     if (_omcProtocol != null) {
       sendMcuSwitch(target, pressed: true);
-      sendMcuSwitch(target, pressed: false);
+      Timer(const Duration(milliseconds: 30), () {
+        if (!_isDisposed && _omcProtocol != null) {
+          sendMcuSwitch(target, pressed: false);
+        }
+      });
       return;
     }
     if (_mcuProtocol case final protocol?) {
@@ -1510,12 +1514,18 @@ class MidiService {
 
   void turnMcuVPot(int strip, int delta) {
     if (_omcProtocol != null) {
+      final nowMs = _stopwatch.elapsedMilliseconds;
       final currentPan = _omcCoordinator.mixerState.stripAt(strip).pan.value14;
-      final nextPan = (currentPan + delta * 128).clamp(0, 16383);
+      final nextPan = (currentPan + delta * 129).clamp(0, 16383);
+      _omcCoordinator.adapter.applyRouterFeedback(
+        OmcHostPanFeedback(strip: strip, value14: nextPan),
+        nowMs: nowMs,
+      );
       _omcCoordinator.dispatchAction(
         SurfacePanAction(strip: strip, deltaSteps: delta, value14: nextPan),
-        nowMs: _stopwatch.elapsedMilliseconds,
+        nowMs: nowMs,
       );
+      _emitSharedMixerState();
       _flushOmcOutputs();
       return;
     }
@@ -1557,6 +1567,17 @@ class MidiService {
       SurfaceTransportButtonAction(action: target.action!, pressed: pressed),
     _ => null,
   };
+
+  /// Requests a scoped OMC-HP domain snapshot (e.g. QC, EQ, or Sends).
+  void requestOmcDomainSnapshot(int scopeFlags) {
+    if (_omcProtocol == null) return;
+    _omcCoordinator.requestSnapshot(
+      reason: OmcHostSyncReason.bankChange,
+      scopeFlags: scopeFlags,
+      nowMs: _stopwatch.elapsedMilliseconds,
+    );
+    _flushOmcOutputs();
+  }
 
   /// Sends an extended strip button (e.g. Monitor, Listen, Editor, Instrument)
   /// over OMC-HP when active. Returns `false` if unavailable.

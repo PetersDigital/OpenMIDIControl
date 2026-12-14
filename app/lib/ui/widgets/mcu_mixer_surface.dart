@@ -13,6 +13,7 @@ import '../../core/models/layout_models.dart';
 import '../../core/protocol/mcu/mcu_codec.dart';
 import '../../core/protocol/mcu/mcu_meter_state.dart';
 import '../../core/protocol/mixer/mixer_state.dart';
+import '../../core/protocol/omc_host/omc_host_message.dart';
 import '../../core/protocol/mixer/surface_action_dispatcher.dart';
 import '../../core/utils/control_value_formatter.dart';
 import '../midi_action_dispatcher.dart';
@@ -427,6 +428,32 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
                   _touchResetEpoch++;
                   _subPage = next;
                 });
+                if (isOmc && sharedMixer != null) {
+                  final (scope, domain) = switch (next) {
+                    _DawSubPage.quickControls => (
+                      OmcHostSnapshotScope.quickControls,
+                      OmcHostDomain.quickControl,
+                    ),
+                    _DawSubPage.eq => (
+                      OmcHostSnapshotScope.eq,
+                      OmcHostDomain.eq,
+                    ),
+                    _DawSubPage.sends => (
+                      OmcHostSnapshotScope.sends,
+                      OmcHostDomain.send,
+                    ),
+                    _DawSubPage.mix => (0, null),
+                  };
+                  if (scope != 0 &&
+                      domain != null &&
+                      !sharedMixer.parameters.keys.any(
+                        (k) => k.domain == domain,
+                      )) {
+                    ref
+                        .read(midiServiceProvider)
+                        .requestOmcDomainSnapshot(scope);
+                  }
+                }
               },
               onToggleFollowLock: _toggleFollowLock,
               onPageForward: () =>

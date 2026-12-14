@@ -54,12 +54,21 @@ bool isReservedOmcHostAddress({
     return data1 >= 1 && data1 <= 18;
   }
   if (channel >= 0 && channel <= OmcHostCcConstants.masterChannel) {
-    if (status == 0xE0) return true;
+    if (status == 0xE0 || status == 0x90 || status == 0x80) return true;
     if (status == 0xB0 &&
         (data1 == OmcHostCcConstants.panMsbCc ||
             data1 == OmcHostCcConstants.panLsbCc)) {
       return true;
     }
+  }
+  if (channel == OmcHostCcConstants.transportChannel &&
+      (status == 0x90 || status == 0x80)) {
+    return true;
+  }
+  if (channel >= OmcHostCcConstants.quickControlChannel &&
+      channel <= OmcHostCcConstants.sendChannel &&
+      status == 0xB0) {
+    return true;
   }
   return false;
 }

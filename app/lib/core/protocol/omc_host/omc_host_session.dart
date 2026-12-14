@@ -431,32 +431,68 @@ final class OmcHostSession {
         events.add(OmcHostRetryExhausted(pending.envelope, lane));
         return;
       }
-      pending.attempts++;
-      pending.sentAtMs = nowMs;
-      final reEncoded = OmcHostCcFraming.encodeEnvelopeFrames(
-        OmcHostCodec.encodeEnvelope(pending.envelope),
-        channel: OmcHostCcConstants.channelForLane(lane),
-        startMarker: lane == OmcHostLane.control
-            ? _nextControlMarker
-            : _nextMetadataMarker,
-        txTag3: _txTag3,
-        group: group,
-      );
-      if (lane == OmcHostLane.control) {
-        _nextControlMarker = reEncoded.nextMarker;
-      } else {
-        _nextMetadataMarker = reEncoded.nextMarker;
-      }
-      _txTag3 = (_txTag3 + 1) & 0x07;
-      for (final frame in reEncoded.frames) {
-        retryUmp.addAll(frame);
-      }
+      retryUmp.addAll(_reencodePending(lane, pending, nowMs, group: group));
     });
 
     for (final lane in expiredLanes) {
       _inflight.remove(lane);
     }
     return (retryUmp: retryUmp, events: events);
+  }
+
+  /// Immediately retries an inflight lane (e.g. on link-layer `FRAME_NACK`).
+  ({List<int> retryUmp, List<OmcHostSessionEvent> events}) retryLaneImmediately(
+    OmcHostLane lane,
+    int nowMs, {
+    int group = 0,
+  }) {
+    final pending = _inflight[lane];
+    if (pending == null) {
+      return (retryUmp: const <int>[], events: const <OmcHostSessionEvent>[]);
+    }
+    if (pending.attempts >= maxAttempts) {
+      _inflight.remove(lane);
+      return (
+        retryUmp: const <int>[],
+        events: <OmcHostSessionEvent>[
+          OmcHostRetryExhausted(pending.envelope, lane),
+        ],
+      );
+    }
+    return (
+      retryUmp: _reencodePending(lane, pending, nowMs, group: group),
+      events: const <OmcHostSessionEvent>[],
+    );
+  }
+
+  List<int> _reencodePending(
+    OmcHostLane lane,
+    OmcHostPendingTx pending,
+    int nowMs, {
+    int group = 0,
+  }) {
+    pending.attempts++;
+    pending.sentAtMs = nowMs;
+    final reEncoded = OmcHostCcFraming.encodeEnvelopeFrames(
+      OmcHostCodec.encodeEnvelope(pending.envelope),
+      channel: OmcHostCcConstants.channelForLane(lane),
+      startMarker: lane == OmcHostLane.control
+          ? _nextControlMarker
+          : _nextMetadataMarker,
+      txTag3: _txTag3,
+      group: group,
+    );
+    if (lane == OmcHostLane.control) {
+      _nextControlMarker = reEncoded.nextMarker;
+    } else {
+      _nextMetadataMarker = reEncoded.nextMarker;
+    }
+    _txTag3 = (_txTag3 + 1) & 0x07;
+    final words = <int>[];
+    for (final frame in reEncoded.frames) {
+      words.addAll(frame);
+    }
+    return words;
   }
 
   void _recordSeenKey(int key) {

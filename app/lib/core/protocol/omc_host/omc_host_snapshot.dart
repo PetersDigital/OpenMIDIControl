@@ -8,6 +8,7 @@ final class OmcHostCommittedSnapshot {
   const OmcHostCommittedSnapshot({
     required this.sessionId,
     required this.revision,
+    this.scopeFlags = OmcHostSnapshotScope.all,
     required this.strips,
     required this.parameters,
     required this.bank,
@@ -17,6 +18,7 @@ final class OmcHostCommittedSnapshot {
 
   final int sessionId;
   final int revision;
+  final int scopeFlags;
   final Map<int, OmcStripStatePayload> strips;
   final List<OmcParameterStatePayload> parameters;
   final OmcBankStatePayload? bank;
@@ -32,6 +34,7 @@ final class OmcHostSnapshotStager {
 
   int? _sessionId;
   int? _stagingRevision;
+  int _scopeFlags = OmcHostSnapshotScope.all;
   int _expectedItems = 0;
   int _receivedItems = 0;
   final Map<int, OmcStripStatePayload> _strips = <int, OmcStripStatePayload>{};
@@ -47,6 +50,7 @@ final class OmcHostSnapshotStager {
   void invalidate() {
     _sessionId = null;
     _stagingRevision = null;
+    _scopeFlags = OmcHostSnapshotScope.all;
     _expectedItems = 0;
     _receivedItems = 0;
     _strips.clear();
@@ -70,6 +74,7 @@ final class OmcHostSnapshotStager {
         invalidate();
         _sessionId = envelope.sessionId;
         _stagingRevision = payload.revision;
+        _scopeFlags = payload.scopeFlags;
         _expectedItems = 0;
         _receivedItems = 0;
         return null;
@@ -115,6 +120,7 @@ final class OmcHostSnapshotStager {
         final committed = OmcHostCommittedSnapshot(
           sessionId: envelope.sessionId,
           revision: payload.revision,
+          scopeFlags: _scopeFlags,
           strips: Map<int, OmcStripStatePayload>.unmodifiable(
             Map<int, OmcStripStatePayload>.from(_strips),
           ),

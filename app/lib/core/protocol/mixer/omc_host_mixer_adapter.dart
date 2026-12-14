@@ -130,22 +130,37 @@ final class OmcHostMixerAdapter {
   }
 
   MixerState applySnapshot(OmcHostCommittedSnapshot snapshot, {int nowMs = 0}) {
-    final strips = List<MixerStripState>.generate(MixerState.totalSlots, (
-      slot,
-    ) {
-      final raw = snapshot.strips[slot];
-      if (raw == null || !raw.present) {
-        return MixerStripState(
-          slot: slot,
-          present: false,
-          sessionId: snapshot.sessionId,
-          updatedAtMs: nowMs,
-        );
-      }
-      return _mapStrip(raw, snapshot.sessionId, nowMs);
-    });
+    final includeMixer =
+        (snapshot.scopeFlags & OmcHostSnapshotScope.mixer) != 0;
+    final strips = includeMixer
+        ? List<MixerStripState>.generate(MixerState.totalSlots, (slot) {
+            final raw = snapshot.strips[slot];
+            if (raw == null || !raw.present) {
+              return MixerStripState(
+                slot: slot,
+                present: false,
+                sessionId: snapshot.sessionId,
+                updatedAtMs: nowMs,
+              );
+            }
+            return _mapStrip(raw, snapshot.sessionId, nowMs);
+          })
+        : null;
 
-    final nextParams = <MixerParameterKey, MixerParameterState>{};
+    final nextParams = Map<MixerParameterKey, MixerParameterState>.from(
+      _state.parameters,
+    );
+    if ((snapshot.scopeFlags & OmcHostSnapshotScope.quickControls) != 0) {
+      nextParams.removeWhere(
+        (key, _) => key.domain == OmcHostDomain.quickControl,
+      );
+    }
+    if ((snapshot.scopeFlags & OmcHostSnapshotScope.eq) != 0) {
+      nextParams.removeWhere((key, _) => key.domain == OmcHostDomain.eq);
+    }
+    if ((snapshot.scopeFlags & OmcHostSnapshotScope.sends) != 0) {
+      nextParams.removeWhere((key, _) => key.domain == OmcHostDomain.send);
+    }
     for (final p in snapshot.parameters) {
       nextParams[(
         domain: p.domain,
@@ -328,7 +343,11 @@ final class OmcHostMixerAdapter {
       0 => strip.copyWith(
         volume: strip.volume.copyWith(
           availability: availability,
-          value14: delta.value14,
+          value14:
+              (strip.volume.updatedAtMs > 0 &&
+                  (nowMs - strip.volume.updatedAtMs) < 350)
+              ? strip.volume.value14
+              : delta.value14,
           display: delta.text,
           units: delta.units,
           updatedAtMs: nowMs,
@@ -338,7 +357,11 @@ final class OmcHostMixerAdapter {
       1 => strip.copyWith(
         pan: strip.pan.copyWith(
           availability: availability,
-          value14: delta.value14,
+          value14:
+              (strip.pan.updatedAtMs > 0 &&
+                  (nowMs - strip.pan.updatedAtMs) < 350)
+              ? strip.pan.value14
+              : delta.value14,
           display: delta.text,
           units: delta.units,
           updatedAtMs: nowMs,
@@ -366,6 +389,14 @@ final class OmcHostMixerAdapter {
       ),
       9 => strip.copyWith(
         automationWrite: boolParam(strip.automationWrite),
+        updatedAtMs: nowMs,
+      ),
+      10 => strip.copyWith(
+        editorOpen: boolParam(strip.editorOpen),
+        updatedAtMs: nowMs,
+      ),
+      11 => strip.copyWith(
+        instrumentOpen: boolParam(strip.instrumentOpen),
         updatedAtMs: nowMs,
       ),
       _ => strip,
