@@ -1025,7 +1025,9 @@ class _DynamicConnectionIslandState
         ? ref.watch(mcuSessionStatusProvider).value
         : null;
     final omcStatus = surface == 'OMC-HP'
-        ? ref.watch(sharedMixerStateProvider).value?.session.status
+        ? ref.watch(
+            sharedMixerStateProvider.select((m) => m.value?.session.status),
+          )
         : null;
     final bindings = ref.watch(midiRouteBindingsProvider).value;
     final networkPhase = Platform.isAndroid
@@ -1063,12 +1065,12 @@ class _DynamicConnectionIslandState
       _ => 'Network offline',
     };
     final omcHostSuffix = switch (omcStatus) {
-      MixerSessionStatus.waitingForAdapter => ' · Waiting for host',
-      MixerSessionStatus.negotiating => ' · Negotiating',
-      MixerSessionStatus.synchronizing => ' · Syncing',
+      MixerSessionStatus.waitingForAdapter => ' · No DAW script',
+      MixerSessionStatus.negotiating => ' · Waiting for DAW',
+      MixerSessionStatus.synchronizing => ' · Synchronizing',
       MixerSessionStatus.ready => ' · Ready',
-      MixerSessionStatus.recovering => ' · Recovering',
-      MixerSessionStatus.incompatible => ' · Incompatible',
+      MixerSessionStatus.recovering => ' · Reconnecting',
+      MixerSessionStatus.incompatible => ' · Update DAW script',
       _ => '',
     };
     final splitRouteText = [
@@ -1608,12 +1610,19 @@ class _PerformanceZoneState extends ConsumerState<PerformanceZone> {
                     children: pages.asMap().entries.map((entry) {
                       final index = entry.key;
                       final page = entry.value;
-                      if (!isEditorMode && isMcuMixerPage(page)) {
-                        return McuMixerSurface(
+                      if (page.isDawMixer) {
+                        // Inactive while editing, so a touch cannot reach the host.
+                        return Stack(
                           key: ValueKey('mcu_surface_${page.id}'),
-                          pageId: page.id,
-                          isActive: currentPage == index,
-                          isMobile: widget.isMobile,
+                          fit: StackFit.expand,
+                          children: [
+                            McuMixerSurface(
+                              pageId: page.id,
+                              isActive: currentPage == index && !isEditorMode,
+                              isMobile: widget.isMobile,
+                            ),
+                            if (isEditorMode) const _FixedLayoutNotice(),
+                          ],
                         );
                       }
                       return DynamicGridRenderer(
@@ -1685,6 +1694,36 @@ class _PerformanceZoneState extends ConsumerState<PerformanceZone> {
     } else {
       return Expanded(child: button);
     }
+  }
+}
+
+/// Shown over the DAW mixer in Edit Mode; also keeps touches off the mixer.
+class _FixedLayoutNotice extends StatelessWidget {
+  const _FixedLayoutNotice();
+
+  @override
+  Widget build(BuildContext context) {
+    return AbsorbPointer(
+      child: ColoredBox(
+        color: Colors.black.withValues(alpha: 0.35),
+        child: Center(
+          child: Container(
+            margin: const EdgeInsets.all(16),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            decoration: BoxDecoration(
+              color: const Color(0xFF1E2024),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0x33A6C9F8)),
+            ),
+            child: Text(
+              'The DAW Mixer has a fixed layout.\nAdd your own controls on another page.',
+              textAlign: TextAlign.center,
+              style: AppText.system(color: Colors.white70, fontSize: 12),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 

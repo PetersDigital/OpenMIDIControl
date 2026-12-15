@@ -218,5 +218,37 @@ void main() {
         expect(emptyResult.status, TemplateStampStatus.noActivePage);
       },
     );
+
+    test('the DAW Mixer page takes no extra controls', () {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final notifier = container.read(layoutStateProvider.notifier);
+      final mixer = notifier.addPageFromTemplate(
+        FactoryPageTemplates.byId(PageTemplateId.mcuMixer8Track),
+      );
+      notifier.updatePageGridAndName(
+        mixer.id,
+        name: mixer.name,
+        gridColumns: 32,
+        gridRows: 16,
+      );
+
+      expect(notifier.addControlToActivePage(ControlType.fader), isFalse);
+      expect(
+        notifier
+            .stampTemplateOnActivePage(
+              FactoryPageTemplates.byId(PageTemplateId.drumGrid4x4),
+            )
+            .status,
+        TemplateStampStatus.fixedLayout,
+      );
+      expect(
+        container.read(layoutStateProvider).activePage!.controls,
+        hasLength(mixer.controls.length),
+      );
+
+      notifier.setPageIndex(0);
+      expect(notifier.addControlToActivePage(ControlType.fader), isTrue);
+    });
   });
 }

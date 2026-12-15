@@ -405,6 +405,20 @@ class LayoutPage {
     this.gridRows = 4,
   });
 
+  /// Whether this page is shown as the DAW mixer (8 tracks plus Master).
+  ///
+  /// The mixer draws its own fixed layout, so its controls cannot be edited.
+  bool get isDawMixer {
+    var faders = 0;
+    for (final control in controls) {
+      if (control.payload case McuActionPayload(target: McuTarget.fader)) {
+        faders++;
+        if (faders >= 9) return true;
+      }
+    }
+    return false;
+  }
+
   /// Create a copy with optional field overrides.
   LayoutPage copyWith({
     String? id,

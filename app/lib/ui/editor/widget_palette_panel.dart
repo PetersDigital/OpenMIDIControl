@@ -347,14 +347,16 @@ class _TemplateItem extends ConsumerWidget {
                     messenger.clearSnackBars();
                     messenger.showSnackBar(
                       SnackBar(
-                        content: Text(
-                          result.isSuccess
-                              ? 'Stamped ${template.name} onto active page'
-                              : result.status ==
-                                    TemplateStampStatus.noActivePage
-                              ? 'No active page — create a new page instead'
-                              : 'Not enough open space on active page — try NEW PAGE',
-                        ),
+                        content: Text(switch (result.status) {
+                          TemplateStampStatus.stamped =>
+                            'Stamped ${template.name} onto active page',
+                          TemplateStampStatus.noActivePage =>
+                            'No active page — create a new page instead',
+                          TemplateStampStatus.insufficientSpace =>
+                            'Not enough open space on active page — try NEW PAGE',
+                          TemplateStampStatus.fixedLayout =>
+                            'The DAW Mixer has a fixed layout — try NEW PAGE',
+                        }),
                         duration: const Duration(seconds: 2),
                         behavior: SnackBarBehavior.floating,
                       ),
@@ -522,12 +524,16 @@ class _PaletteItemState extends ConsumerState<_PaletteItem> {
         childWhenDragging: Opacity(opacity: 0.4, child: itemWidget),
         child: GestureDetector(
           onTap: () {
-            ref
+            final added = ref
                 .read(layoutStateProvider.notifier)
                 .addControlToActivePage(widget.type);
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
-                content: Text('Added ${widget.label} to active page'),
+                content: Text(
+                  added
+                      ? 'Added ${widget.label} to active page'
+                      : 'This page cannot take controls — open or add another page',
+                ),
                 duration: const Duration(seconds: 2),
                 behavior: SnackBarBehavior.floating,
               ),

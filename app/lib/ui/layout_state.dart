@@ -59,7 +59,14 @@ class LayoutState {
 }
 
 /// Outcome status of stamping a [PageTemplate] onto an existing active page.
-enum TemplateStampStatus { stamped, noActivePage, insufficientSpace }
+enum TemplateStampStatus {
+  stamped,
+  noActivePage,
+  insufficientSpace,
+
+  /// The active page is the DAW mixer, which draws its own layout.
+  fixedLayout,
+}
 
 /// Result returned by [LayoutStateNotifier.stampTemplateOnActivePage].
 class TemplateStampResult {
@@ -91,6 +98,9 @@ class TemplateStampResult {
 
   const TemplateStampResult.insufficientSpace()
     : this._(status: TemplateStampStatus.insufficientSpace);
+
+  const TemplateStampResult.fixedLayout()
+    : this._(status: TemplateStampStatus.fixedLayout);
 
   bool get isSuccess => status == TemplateStampStatus.stamped;
 }
@@ -1106,11 +1116,13 @@ class LayoutStateNotifier extends Notifier<LayoutState> {
     state = state.copyWith(pages: updatedPages);
   }
 
-  void addControlToActivePage(ControlType type, {int? x, int? y}) {
-    if (state.pages.isEmpty) return;
+  /// Returns `false` when there is no page or its layout is fixed.
+  bool addControlToActivePage(ControlType type, {int? x, int? y}) {
+    if (state.pages.isEmpty) return false;
 
     final pageIndex = state.activePageIndex;
     final page = state.pages[pageIndex];
+    if (page.isDawMixer) return false;
 
     int defaultWidth = 1;
     int defaultHeight = 1;
@@ -1189,6 +1201,7 @@ class LayoutStateNotifier extends Notifier<LayoutState> {
     updatedPages[pageIndex] = page.copyWith(controls: updatedControls);
 
     state = state.copyWith(pages: updatedPages);
+    return true;
   }
 
   void clearPage(String pageId) {
@@ -1332,6 +1345,7 @@ class LayoutStateNotifier extends Notifier<LayoutState> {
 
     final pageIndex = state.activePageIndex;
     final page = state.pages[pageIndex];
+    if (page.isDawMixer) return const TemplateStampResult.fixedLayout();
 
     int? resolvedX;
     int? resolvedY;
