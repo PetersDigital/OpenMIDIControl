@@ -143,7 +143,7 @@ All multi-byte integers in the message envelope are **unsigned big-endian** (unl
 | ID | Family | Lane | Body Layout |
 | --- | --- | --- | --- |
 | `0x01` | `HELLO` | Control | `clientMajor(u8)`, `clientMinor(u8)`, `requestedCaps(u32)`, `clientName(str8)` |
-| `0x02` | `WELCOME` | Control | `hostMajor(u8)`, `hostMinor(u8)`, `assignedSessionId(u16)`, `capabilities(u32)`, `adapterName(str8)`, `hostVersion(str8)` |
+| `0x02` | `WELCOME` | Control | `hostMajor(u8)`, `hostMinor(u8)`, `assignedSessionId(u16)`, `capabilities(u32)`, `adapterName(str8)`, `hostVersion(str8)` (the version of the adapter script, not of the DAW) |
 | `0x03` | `CAPABILITIES` | Control | `capabilities(u32)`, `stripCount(u8)`, `quickControlCount(u8)`, `eqBandCount(u8)`, `sendCount(u8)` |
 | `0x04` | `SNAPSHOT_REQUEST` | Metadata | `scopeFlags(u8)`, `reason(u8)` |
 | `0x05` | `SNAPSHOT_BEGIN` | Metadata | `revision(u32)`, `stripCount(u8)`, `scopeFlags(u8)` |
@@ -174,6 +174,6 @@ All multi-byte integers in the message envelope are **unsigned big-endian** (unl
 - **Sequence wrap-around:** Sequences use unsigned 16-bit arithmetic (`0..65535`). Modular distance `(a - b) & 0xFFFF` distinguishes fresh advances (`1..32767`) from stale/replayed sequences.
 - **Action deduplication:** Discrete `ACTION` / `GESTURE_BEGIN` / `GESTURE_END` operations are deduplicated per `(sessionId, sequence)`. A replayed `(sessionId, sequence)` returns `ACK(status = duplicate)` without re-executing side effects.
 - **Bounded retries:** Each reliable lane keeps at most one unacknowledged message outstanding, tracks monotonic timestamps (`Stopwatch`), retries on `FRAME_NACK` or timeout with bounded backoff, and declares retry exhaustion after the configured attempt cap.
-- **`SNAPSHOT_REQUEST` reasons:** `0` initial, `1` route reconnect, `2` adapter reload, `3` bank change, `4` revision gap, `5` foreground recovery, `6` domain load. Strip edits pause during a bank change, because their targets are moving. A domain load leaves the mixer usable.
+- **`SNAPSHOT_REQUEST` reasons:** `0` initial, `1` route reconnect, `2` adapter reload, `3` bank change, `4` revision gap, `5` foreground recovery, `6` domain load, `7` manual resync. Strip edits pause during a bank change, because their targets are moving. A domain load leaves the mixer usable.
 - **Live text:** `DELTA` and `PARAMETER_STATE` carry display text during a move, at most every `60 ms` per control. The raw voice value is authoritative: receivers apply only the text while a control is held or was moved within the last `350 ms`.
 - **Snapshot atomicity:** A receiver stages `STRIP_STATE`, `PARAMETER_STATE`, `BANK_STATE`, and `TRANSPORT_STATE` between `SNAPSHOT_BEGIN(revision)` and `SNAPSHOT_END(revision, itemCount)`, buffers matching-revision `DELTA`s, and commits only when `itemCount` matches and `SNAPSHOT_END` validates. `SNAPSHOT_BEGIN` and `SNAPSHOT_END` preserve `scopeFlags` so scoped snapshots merge only their requested domains without clearing unrelated domains (for example, `+8 BANK` with `mixer | transport` preserves cached QC/EQ/Sends until refreshed).

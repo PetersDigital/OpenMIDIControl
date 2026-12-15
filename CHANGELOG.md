@@ -10,11 +10,17 @@ The format is based on **Keep a Changelog**, and this project adheres to **Seman
 
 - Host moves of faders, pan, Quick Controls, EQ and Sends are drawn evenly between the few values per second that Cubase delivers.
 - Live host text and units while dragging, single-unit pan readout, and held `FF`/`Rew` on Open Host Protocol sessions.
+- A DAW Connection card in MIDI settings with separate Generic, Surface, DAW script and mixer status, a **Resync mixer** button, and protocol diagnostics, including Network MIDI 2.0 packet and repair counters.
+- The Cubase mixer bank opens at the selected track.
+- **Stay connected in the background** (Network MIDI 2.0 settings): switching apps keeps the DAW connection for 15 minutes by default, or Off, 5, 30 or 60 minutes.
 
 ### Changed
 
 - The Cubase script paces output on frame confirmations and loads a bank or page in about 0.2–0.4 s.
 - The app repeats its handshake every second, so track names appear soon after Cubase starts.
+- Edit Mode shows the DAW Mixer as it really looks. Its layout is fixed, so its controls are inactive while editing and the palette does not add widgets to it.
+- The DAW Mixer has no `FOLLOW` lock with the Open Host Protocol. Cubase moves the bank to a newly selected track by itself, so the lock only ever held the 1–4 or 5–8 half. Mackie mode keeps it.
+- A lost DAW connection keeps the last mixer on screen, dimmed and inactive, until the next one loads.
 
 ### Fixed
 
@@ -24,7 +30,11 @@ The format is based on **Keep a Changelog**, and this project adheres to **Seman
 - Rapid button taps keep press and release far enough apart for Cubase to see both.
 - Selecting a track no longer steps through mixer pages while the bank is moving.
 - Switching Sends no longer reloads the whole mixer bank.
+- The `I` (instrument) button is greyed out on tracks without an instrument, such as FX, Audio and Group tracks.
 - Strip button lamps, including track select, no longer stay on the previous state when the selection or a track name changes.
+- Reloading scripts in Cubase 16 no longer drops the OpenMIDIControl surface. The script had a direct link to the selected track, which Cubase does not survive on reload.
+- The Cubase mixer bank reaches a selected track more than one bank away. Every second bank step used to be lost.
+- After a Network MIDI 2.0 reconnect, Cubase keeps the OpenMIDIControl surface instead of reporting Missing Ports. The phone reuses its last UDP port, so Windows keeps the same endpoint.
 
 [Full Changelog](https://github.com/PetersDigital/OpenMIDIControl/compare/v0.6.1...HEAD)
 
