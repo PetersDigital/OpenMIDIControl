@@ -30,7 +30,7 @@ The format is based on **Keep a Changelog**, and this project adheres to **Seman
 - Rapid button taps keep press and release far enough apart for Cubase to see both.
 - Selecting a track no longer steps through mixer pages while the bank is moving.
 - Switching Sends no longer reloads the whole mixer bank.
-- The `I` (instrument) button is greyed out on tracks without an instrument, such as FX, Audio and Group tracks.
+- The `I` (instrument) button is greyed out on tracks without an instrument, including Sampler and Drum tracks, whose instrument opens in the lower zone. Only Instrument tracks keep it.
 - Strip button lamps, including track select, no longer stay on the previous state when the selection or a track name changes.
 - Reloading scripts in Cubase 16 no longer drops the OpenMIDIControl surface. The script had a direct link to the selected track, which Cubase does not survive on reload.
 - The Cubase mixer bank reaches a selected track more than one bank away. Every second bank step used to be lost.

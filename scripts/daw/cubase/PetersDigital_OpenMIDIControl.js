@@ -94,15 +94,25 @@ var TRANSPORT_ACTION = {
     CHANNEL_RIGHT: 13
 };
 
+/**
+ * Protocol channel types by the name getObjectTypeName returns, as Cubase 16 reported
+ * them. A Drum track plays samples like a Sampler track. Other names keep type 0 and
+ * are logged once.
+ */
+var CHANNEL_TYPE_INSTRUMENT = 2;
+var CHANNEL_TYPE_SAMPLER = 3;
 var CHANNEL_TYPE_MAP = {
-    Audio: 1,
-    Instrument: 2,
-    Sampler: 3,
-    MIDI: 4,
-    Group: 5,
-    FX: 6,
-    Output: 7
+    AudioChannel: 1,
+    Synth: CHANNEL_TYPE_INSTRUMENT,
+    DrumChannel: CHANNEL_TYPE_SAMPLER,
+    SamplerChannel: CHANNEL_TYPE_SAMPLER,
+    MidiChannel: 4,
+    FxChannel: 6,
+    OutputChannel: 7
 };
+
+/** Channel type names Cubase returned that CHANNEL_TYPE_MAP lacks, logged once each. */
+var unknownTypeNames = {};
 
 var STRIP_FLAG = {
     MUTE: 1 << 0,
@@ -931,6 +941,10 @@ function refreshSlotMetadata(state, mapping, slotIndex) {
             cache.mixerIndex = typeof idx === 'number' ? idx : -1;
             var typeName = safeCall(desc.access, 'getObjectTypeName', [mapping, runtime]);
             cache.channelType = typeName && CHANNEL_TYPE_MAP[typeName] ? CHANNEL_TYPE_MAP[typeName] : 0;
+            if (typeName && !CHANNEL_TYPE_MAP[typeName] && !unknownTypeNames[typeName]) {
+                unknownTypeNames[typeName] = true;
+                log('unknown channel type: ' + typeName + ' (' + cache.title + ')');
+            }
         }
     }
     var volSurface = desc.surfaces.volume;
@@ -968,10 +982,12 @@ function refreshSlotMetadata(state, mapping, slotIndex) {
     syncBool('instrument');
 }
 
-/** Buttons a strip offers: an instrument opens only on instrument and sampler tracks. */
+/**
+ * Buttons a strip offers: only an Instrument track opens its instrument. Sampler and
+ * Drum tracks edit theirs in the lower zone, so Cubase's instrument button does nothing.
+ */
 function stripAvailability(mask, channelType) {
-    var hasInstrument = channelType === 0 || channelType === CHANNEL_TYPE_MAP.Instrument ||
-        channelType === CHANNEL_TYPE_MAP.Sampler;
+    var hasInstrument = channelType === 0 || channelType === CHANNEL_TYPE_INSTRUMENT;
     return hasInstrument ? mask : (mask & ~STRIP_FLAG.INSTRUMENT_OPEN);
 }
 

@@ -1410,9 +1410,11 @@ function drainEnvelopes(mock) {
       assert(s.project.visible().includes('trk-20'), `bank shows ${s.project.visible()}`);
     },
 
-    'only instrument and sampler tracks offer the instrument button'() {
+    'only instrument tracks offer the instrument button'() {
       const s = startProject(8, 'trk-0');
-      const types = ['Audio', 'Instrument', 'Sampler', 'FX', 'MIDI', 'Group', 'Output', 'Audio'];
+      // The type names Cubase 16 reported in the Script Console.
+      const types = ['AudioChannel', 'Synth', 'SamplerChannel', 'FxChannel', 'MidiChannel',
+        'DrumChannel', 'OutputChannel', 'AudioChannel'];
       types.forEach((type, i) => {
         s.mock.bankChannels[i]._data = { ...s.project.tracks[i], type };
         s.mock.bankChannels[i].mOnTitleChange(s.device, s.mapping, `T${i}`);
@@ -1426,9 +1428,23 @@ function drainEnvelopes(mock) {
         return (strip.payload.availabilityMask & (1 << 10)) !== 0;
       };
       assert.deepStrictEqual(types.map((_, i) => offers(i)),
-        [false, true, true, false, false, false, false, false]);
+        // Sampler and Drum tracks edit their instrument in the lower zone instead.
+        [false, true, false, false, false, false, false, false]);
+      const typeOf = (slot) => strips.filter((e) => e.payload.slot === slot).pop().payload.channelType;
+      assert.deepStrictEqual(types.map((_, i) => typeOf(i)), [1, 2, 3, 6, 4, 3, 7, 1]);
       assert((strips.filter((e) => e.payload.slot === 0).pop().payload.availabilityMask & (1 << 9)) !== 0,
         'the other buttons stay available');
+    },
+
+    'a channel type the script does not know is logged once'() {
+      const s = startProject(8, 'trk-0');
+      s.mock.bankChannels[3]._data = { ...s.project.tracks[3], type: 'MysteryChannel', title: 'FX 01' };
+      s.mock.bankChannels[3].mOnTitleChange(s.device, s.mapping, 'FX 01');
+      s.mock.bankChannels[3].mOnTitleChange(s.device, s.mapping, 'FX 01');
+      s.idle(20);
+      const lines = scriptLog.filter((l) => l.includes('MysteryChannel'));
+      assert.strictEqual(lines.length, 1, lines.join(' | '));
+      assert(lines[0].includes('FX 01'), lines[0]);
     },
 
     'banking by hand is not undone'() {
