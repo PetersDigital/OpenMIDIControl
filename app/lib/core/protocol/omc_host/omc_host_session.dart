@@ -206,17 +206,53 @@ final class OmcHostSession {
     bool cancelled = false,
     required int nowMs,
     int group = 0,
+  }) => _flushImmediate(
+    OmcGestureEndPayload(
+      domain: domain,
+      slot: slot,
+      paramIndex: paramIndex,
+      finalValue14: finalValue14.clamp(0, 16383),
+      cancelled: cancelled,
+    ),
+    // This release also ends any touch the host has not confirmed yet. Sending
+    // that touch later would leave the host control held.
+    supersedes: OmcHostMessageType.gestureBegin,
+    nowMs: nowMs,
+    group: group,
+  );
+
+  /// Emits a `GESTURE_BEGIN` at once. Queued behind an unconfirmed message,
+  /// the touch reached the host late, and the host echoed the moving control.
+  List<int> flushImmediateTouch({
+    required OmcHostDomain domain,
+    required int slot,
+    required int paramIndex,
+    required String targetId,
+    required int nowMs,
+    int group = 0,
+  }) => _flushImmediate(
+    OmcGestureBeginPayload(
+      domain: domain,
+      slot: slot,
+      paramIndex: paramIndex,
+      targetId: targetId,
+    ),
+    // A repeat of an earlier release of this control would end the new touch.
+    supersedes: OmcHostMessageType.gestureEnd,
+    nowMs: nowMs,
+    group: group,
+  );
+
+  List<int> _flushImmediate(
+    OmcHostPayload payload, {
+    required OmcHostMessageType supersedes,
+    required int nowMs,
+    required int group,
   }) {
     final envelope = OmcHostEnvelope(
       sessionId: _sessionId,
       sequence: allocateSequence(),
-      payload: OmcGestureEndPayload(
-        domain: domain,
-        slot: slot,
-        paramIndex: paramIndex,
-        finalValue14: finalValue14.clamp(0, 16383),
-        cancelled: cancelled,
-      ),
+      payload: payload,
     );
     final encoded = OmcHostCodec.encodeEnvelope(envelope);
     final result = OmcHostCcFraming.encodeEnvelopeFrames(
@@ -228,18 +264,16 @@ final class OmcHostSession {
     );
     _nextControlMarker = result.nextMarker;
     _txTag3 = (_txTag3 + 1) & 0x07;
-    // This release also ends any touch the host has not confirmed yet. Sending
-    // that touch later would leave the host control held.
-    bool isSameControl(OmcHostEnvelope other) =>
-        other.type == OmcHostMessageType.gestureBegin &&
-        _gestureTarget(other.payload) == (domain, slot, paramIndex);
-    _controlQueue.removeWhere(isSameControl);
-    // The release goes out at once; anything else still unconfirmed is repeated
+    final target = _gestureTarget(payload);
+    bool isSuperseded(OmcHostEnvelope other) =>
+        other.type == supersedes && _gestureTarget(other.payload) == target;
+    _controlQueue.removeWhere(isSuperseded);
+    // The message goes out at once; anything else still unconfirmed is repeated
     // after it. The host ignores repeats it has already applied.
     final displaced = _inflight[OmcHostLane.control]?.envelope;
     if (displaced != null &&
-        _isRepeatedAfterRelease(displaced.type) &&
-        !isSameControl(displaced)) {
+        _isRepeatedAfterImmediate(displaced.type) &&
+        !isSuperseded(displaced)) {
       _controlQueue.addFirst(displaced);
     }
     _inflight[OmcHostLane.control] = OmcHostPendingTx(
@@ -263,7 +297,7 @@ final class OmcHostSession {
         _ => null,
       };
 
-  static bool _isRepeatedAfterRelease(OmcHostMessageType type) =>
+  static bool _isRepeatedAfterImmediate(OmcHostMessageType type) =>
       type == OmcHostMessageType.gestureBegin ||
       type == OmcHostMessageType.gestureEnd ||
       type == OmcHostMessageType.action;

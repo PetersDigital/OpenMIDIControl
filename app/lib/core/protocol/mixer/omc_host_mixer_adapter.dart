@@ -29,6 +29,24 @@ final class OmcHostMixerAdapter {
 
   /// When each control last moved through live feedback or a local touch.
   final Map<MixerParameterKey, int> _movedAtMs = <MixerParameterKey, int>{};
+
+  /// How close a host value must come to a released position to confirm it.
+  static const int _releaseMatchTolerance = 4;
+
+  /// A host that never reports a released fader's position is followed after
+  /// this long, as a stepped or clamped value would be.
+  static const int _liveReleaseHoldMs = 1500;
+
+  /// Display text trails further: up to 2 s during Cubase playback.
+  static const int _textReleaseHoldMs = 4000;
+
+  /// Released faders and pans waiting for the host to report their position,
+  /// on the live path and the text path. Values sent before the host applied
+  /// the release arrive in the meantime, and would move the control back.
+  final Map<MixerParameterKey, _ReleaseHold> _liveHolds =
+      <MixerParameterKey, _ReleaseHold>{};
+  final Map<MixerParameterKey, _ReleaseHold> _textHolds =
+      <MixerParameterKey, _ReleaseHold>{};
   int? _snapshotBeganMs;
 
   static MixerParameterKey _key(OmcHostDomain domain, int slot, int param) =>
@@ -36,6 +54,66 @@ final class OmcHostMixerAdapter {
 
   void _noteMoved(OmcHostDomain domain, int slot, int param, int nowMs) =>
       _movedAtMs[_key(domain, slot, param)] = nowMs;
+
+  /// Holds host values for a fader or pan the finger has just released.
+  void noteLocalRelease(
+    OmcHostDomain domain,
+    int slot,
+    int paramIndex,
+    int value14, {
+    required int nowMs,
+  }) {
+    if (domain != OmcHostDomain.mixer || paramIndex > 1) return;
+    final key = _key(domain, slot, paramIndex);
+    _liveHolds[key] = _ReleaseHold(value14, nowMs);
+    _textHolds[key] = _ReleaseHold(value14, nowMs);
+  }
+
+  /// Whether [value14] predates the control's release. A value that matches the
+  /// release, or arrives after the hold, ends it.
+  static bool _heldBack(
+    Map<MixerParameterKey, _ReleaseHold> holds,
+    MixerParameterKey key,
+    int value14,
+    int nowMs,
+    int holdMs,
+  ) {
+    final hold = holds[key];
+    if (hold == null) return false;
+    if ((value14 - hold.value14).abs() <= _releaseMatchTolerance ||
+        nowMs - hold.sinceMs >= holdMs) {
+      holds.remove(key);
+      return false;
+    }
+    hold.waiting = value14;
+    return true;
+  }
+
+  /// Ends holds the host never confirmed, taking the last live value it sent.
+  /// Returns whether a control moved.
+  bool expireReleaseHolds(int nowMs) {
+    _textHolds.removeWhere(
+      (_, hold) => nowMs - hold.sinceMs >= _textReleaseHoldMs,
+    );
+    final expired = [
+      for (final entry in _liveHolds.entries)
+        if (nowMs - entry.value.sinceMs >= _liveReleaseHoldMs) entry,
+    ];
+    var moved = false;
+    for (final MapEntry(:key, value: hold) in expired) {
+      _liveHolds.remove(key);
+      final waiting = hold.waiting;
+      if (waiting == null) continue;
+      applyRouterFeedback(
+        key.paramIndex == 0
+            ? OmcHostFaderFeedback(strip: key.slot, value14: waiting)
+            : OmcHostPanFeedback(strip: key.slot, value14: waiting),
+        nowMs: nowMs,
+      );
+      moved = true;
+    }
+    return moved;
+  }
 
   bool _movedRecently(OmcHostDomain domain, int slot, int param, int nowMs) {
     final movedAt = _movedAtMs[_key(domain, slot, param)];
@@ -72,6 +150,8 @@ final class OmcHostMixerAdapter {
     int nowMs = 0,
   }) {
     if (domain == OmcHostDomain.mixer) {
+      _liveHolds.remove(_key(domain, slot, paramIndex));
+      _textHolds.remove(_key(domain, slot, paramIndex));
       return applyRouterFeedback(
         paramIndex == 0
             ? OmcHostFaderFeedback(strip: slot, value14: value14)
@@ -142,6 +222,8 @@ final class OmcHostMixerAdapter {
   }) {
     if (clearStrips) {
       _movedAtMs.clear();
+      _liveHolds.clear();
+      _textHolds.clear();
       _snapshotBeganMs = null;
     }
     _state = _state.copyWith(
@@ -423,6 +505,15 @@ final class OmcHostMixerAdapter {
 
       case OmcHostFaderFeedback(:final strip, :final value14):
         if (strip < 0 || strip >= MixerState.totalSlots) return _state;
+        if (_heldBack(
+          _liveHolds,
+          _key(OmcHostDomain.mixer, strip, 0),
+          value14,
+          nowMs,
+          _liveReleaseHoldMs,
+        )) {
+          return _state;
+        }
         final current = _state.stripAt(strip);
         _noteMoved(OmcHostDomain.mixer, strip, 0, nowMs);
         _state = _state
@@ -442,6 +533,15 @@ final class OmcHostMixerAdapter {
 
       case OmcHostPanFeedback(:final strip, :final value14):
         if (strip < 0 || strip >= MixerState.totalSlots) return _state;
+        if (_heldBack(
+          _liveHolds,
+          _key(OmcHostDomain.mixer, strip, 1),
+          value14,
+          nowMs,
+          _liveReleaseHoldMs,
+        )) {
+          return _state;
+        }
         final current = _state.stripAt(strip);
         _noteMoved(OmcHostDomain.mixer, strip, 1, nowMs);
         _state = _state
@@ -604,6 +704,20 @@ final class OmcHostMixerAdapter {
       return _state;
     }
     final strip = _state.stripAt(delta.slot);
+    final releaseHeld =
+        delta.fieldOrParam <= 1 &&
+        !textOnly &&
+        _heldBack(
+          _textHolds,
+          _key(OmcHostDomain.mixer, delta.slot, delta.fieldOrParam),
+          delta.value14,
+          nowMs,
+          _textReleaseHoldMs,
+        );
+    bool keepsValue(int param) =>
+        textOnly ||
+        releaseHeld ||
+        _movedRecently(OmcHostDomain.mixer, delta.slot, param, nowMs);
     final availability = _mapAvailability(delta.availability);
     MixerParameterState boolParam(MixerParameterState existing) =>
         existing.copyWith(
@@ -616,11 +730,7 @@ final class OmcHostMixerAdapter {
       0 => strip.copyWith(
         volume: strip.volume.copyWith(
           availability: availability,
-          value14:
-              textOnly ||
-                  _movedRecently(OmcHostDomain.mixer, delta.slot, 0, nowMs)
-              ? strip.volume.value14
-              : delta.value14,
+          value14: keepsValue(0) ? strip.volume.value14 : delta.value14,
           display: delta.text,
           units: delta.units,
           updatedAtMs: nowMs,
@@ -630,11 +740,7 @@ final class OmcHostMixerAdapter {
       1 => strip.copyWith(
         pan: strip.pan.copyWith(
           availability: availability,
-          value14:
-              textOnly ||
-                  _movedRecently(OmcHostDomain.mixer, delta.slot, 1, nowMs)
-              ? strip.pan.value14
-              : delta.value14,
+          value14: keepsValue(1) ? strip.pan.value14 : delta.value14,
           display: delta.text,
           units: delta.units,
           updatedAtMs: nowMs,
@@ -783,4 +889,15 @@ final class OmcHostMixerAdapter {
         OmcHostValueAvailability.disabled => MixerAvailability.disabled,
         OmcHostValueAvailability.available => MixerAvailability.available,
       };
+}
+
+/// A released position the host has yet to report back.
+final class _ReleaseHold {
+  _ReleaseHold(this.value14, this.sinceMs);
+
+  final int value14;
+  final int sinceMs;
+
+  /// The last live value held back, taken if the host never confirms.
+  int? waiting;
 }

@@ -390,6 +390,29 @@ void main() {
       final repeated = _envelopes(session.drainOutboundUmp(2)).single;
       expect((repeated.payload as OmcGestureBeginPayload).slot, 1);
     });
+
+    OmcHostEnvelope touch(int slot) => _envelopes(
+      session.flushImmediateTouch(
+        domain: OmcHostDomain.mixer,
+        slot: slot,
+        paramIndex: 0,
+        targetId: 't$slot',
+        nowMs: 0,
+      ),
+    ).single;
+
+    test('a release overtaken by a touch is repeated after it', () {
+      final end = release(0);
+      ack(touch(1));
+      final repeated = _envelopes(session.drainOutboundUmp(1)).single;
+      expect(repeated.sequence, end.sequence);
+    });
+
+    test('touching a fader again drops its unconfirmed release', () {
+      release(0);
+      ack(touch(0));
+      expect(session.drainOutboundUmp(1), isEmpty);
+    });
   });
 
   group('coordinator', () {
@@ -660,7 +683,8 @@ void main() {
       expect(host.cutoff.value14, 12000);
     });
 
-    test('a drag leaves the control where the finger left it', () {
+    /// Drags the first fader and lets go at [value14] at 120 ms.
+    _Host released({int value14 = 11500}) {
       final host = _Host()..mixerSnapshot(1);
       final lease = host.touch(OmcHostDomain.mixer)!;
       host.coordinator.updateGesture(
@@ -671,18 +695,76 @@ void main() {
       expect(host.first.volume.value14, 11000);
       host.coordinator.endGesture(
         lease: lease,
+        finalValue14: value14,
+        nowMs: 120,
+      );
+      expect(host.first.volume.value14, value14);
+      return host;
+    }
+
+    void fader(_Host host, int value14, int nowMs) =>
+        host.coordinator.handleRouterFeedback(
+          OmcHostFaderFeedback(strip: 0, value14: value14),
+          nowMs: nowMs,
+        );
+
+    test('a drag leaves the control where the finger left it', () {
+      final host = released();
+      // Text queued during the drag arrived up to 2 s late in Cubase playback.
+      host.push(_volumeDelta(2, 8000, '-2.0'), nowMs: 200);
+      host.push(_volumeDelta(3, 8561, '-1.8'), nowMs: 2300);
+      expect(
+        (host.first.volume.value14, host.first.volume.display),
+        (11500, '-1.8'),
+      );
+      host.push(_volumeDelta(4, 11500, '-0.9'), nowMs: 2400);
+      host.push(_volumeDelta(5, 11400, '-1.0'), nowMs: 2500);
+      expect(host.first.volume.value14, 11400);
+    });
+
+    test('a fader release sends its position as a live value first', () {
+      final host = _Host()..mixerSnapshot(1);
+      final lease = host.touch(OmcHostDomain.mixer)!;
+      host.takeEnvelopes();
+      host.coordinator.endGesture(
+        lease: lease,
         finalValue14: 11500,
         nowMs: 120,
       );
+      final words = host.coordinator
+          .takeOutboundEvents()
+          .map((e) => MidiEvent(e.ump, 0))
+          .toList();
+      final bend = words.indexWhere((e) => e.status == 0xE0 && e.channel == 0);
+      expect(bend, isNot(-1), reason: 'the live path carries the position');
+      expect(words[bend].data1 | (words[bend].data2 << 7), 11500);
+      // The release follows on the confirmed lane, which can lag a second behind.
+      final release = words.indexWhere((e) => e.status == 0xB0);
+      expect(release, greaterThan(bend));
+    });
+
+    test('a fader value sent before the release does not move it back', () {
+      final host = released();
+      fader(host, 11300, 560);
       expect(host.first.volume.value14, 11500);
-      // Text queued before the release still carries the old position.
-      host.push(_volumeDelta(2, 8000, '-2.0'), nowMs: 200);
-      expect(
-        (host.first.volume.value14, host.first.volume.display),
-        (11500, '-2.0'),
-      );
-      host.push(_volumeDelta(3, 11400, '-2.1'), nowMs: 600);
-      expect(host.first.volume.value14, 11400);
+      fader(host, 11500, 900);
+      fader(host, 12000, 1000);
+      expect(host.first.volume.value14, 12000);
+    });
+
+    test('a host that keeps another value is followed after a while', () {
+      final host = released();
+      fader(host, 11200, 500);
+      host.coordinator.poll(1000);
+      expect(host.first.volume.value14, 11500);
+      host.coordinator.poll(2200);
+      expect(host.first.volume.value14, 11200);
+    });
+
+    test('a fader value is not held back without a release', () {
+      final host = _Host()..mixerSnapshot(1);
+      fader(host, 3000, 500);
+      expect(host.first.volume.value14, 3000);
     });
   });
 

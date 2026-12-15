@@ -249,16 +249,14 @@ final class SurfaceActionDispatcher {
       return const SurfaceDispatchResult();
     }
 
-    _omcSession.enqueue(
-      OmcGestureBeginPayload(
-        domain: domain,
-        slot: slot,
-        paramIndex: paramIndex,
-        targetId: trackId,
-      ),
-      immediatePreempt: true,
+    final words = _omcSession.flushImmediateTouch(
+      domain: domain,
+      slot: slot,
+      paramIndex: paramIndex,
+      targetId: trackId,
+      nowMs: nowMs,
+      group: group,
     );
-    final words = _omcSession.drainOutboundUmp(nowMs, group: group);
     return SurfaceDispatchResult(
       midiEvents: [for (final w in words) MidiEvent(w, nowMs, isFinal: true)],
     );

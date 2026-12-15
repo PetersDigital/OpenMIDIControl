@@ -377,6 +377,7 @@ final class OmcHostCoordinator {
     }
 
     if (!hasRoute) return;
+    if (adapter.expireReleaseHolds(nowMs)) _stateChanged = true;
 
     switch (_status) {
       case MixerSessionStatus.negotiating:
@@ -674,11 +675,46 @@ final class OmcHostCoordinator {
     required int nowMs,
   }) {
     if (!hasRoute || session.sessionId == 0) return false;
+    final currentTrackId = _targetIdForContext(lease.domain, lease.slot);
+    // Fader positions travel as live values and reach the host in order. The release
+    // travels the confirmed lane, which lags up to 1.5 s in Cubase playback, so the last
+    // position goes live too instead of arriving with the release after the next drag.
+    final ownsTarget =
+        identical(
+          dispatcher.leaseFor(lease.domain, lease.slot, lease.paramIndex),
+          lease,
+        ) &&
+        lease.matchesContext(
+          currentRouteGeneration: _routeGeneration!,
+          currentHostSessionId: session.sessionId,
+          currentTrackId: currentTrackId,
+          requester: lease.owner,
+        );
+    if (!cancelled &&
+        ownsTarget &&
+        lease.domain == OmcHostDomain.mixer &&
+        lease.paramIndex == 0) {
+      final lastMove = dispatcher.dispatch(
+        protocol: SurfaceProtocol.openHostProtocol,
+        action: SurfaceVolumeAction(
+          strip: lease.slot,
+          value14: finalValue14,
+          isFinal: true,
+        ),
+        nowMs: nowMs,
+        group: _group,
+        currentRouteGeneration: _routeGeneration,
+        currentHostSessionId: session.sessionId,
+        currentTrackId: currentTrackId,
+        owner: lease.owner,
+      );
+      if (!lastMove.rejected) _outbound.addAll(lastMove.midiEvents);
+    }
     final result = dispatcher.endGesture(
       protocol: SurfaceProtocol.openHostProtocol,
       currentRouteGeneration: _routeGeneration!,
       currentHostSessionId: session.sessionId,
-      currentTrackId: _targetIdForContext(lease.domain, lease.slot),
+      currentTrackId: currentTrackId,
       domain: lease.domain,
       slot: lease.slot,
       paramIndex: lease.paramIndex,
@@ -692,7 +728,16 @@ final class OmcHostCoordinator {
       return false;
     }
     _outbound.addAll(result.midiEvents);
-    if (!cancelled) _applyLocalWrite(lease, finalValue14, nowMs);
+    if (!cancelled) {
+      _applyLocalWrite(lease, finalValue14, nowMs);
+      adapter.noteLocalRelease(
+        lease.domain,
+        lease.slot,
+        lease.paramIndex,
+        finalValue14,
+        nowMs: nowMs,
+      );
+    }
     _flushDeferredBankActions(nowMs);
     return true;
   }

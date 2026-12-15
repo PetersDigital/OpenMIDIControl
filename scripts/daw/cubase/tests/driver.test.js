@@ -1122,6 +1122,35 @@ function drainEnvelopes(mock) {
       assert.deepStrictEqual(sent, [[0xB0 | 10, 16, v >> 7], [0xB0 | 10, 48, v & 0x7F]]);
     },
 
+    'a release that arrives after the next drag does not undo it'() {
+      const s = startSession();
+      const targetId = s.mock.bankChannels[0].getUniqueIDString();
+      const key = { domain: 0, slot: 0, paramIndex: 0 };
+      const fader = s.mock.midiInHandlers['pb:0'];
+      s.send(Omc.MSG.GESTURE_BEGIN, { ...key, targetId });
+      fader.setProcessValue(s.device, 0.5);
+      // Pitch bends are not confirmed, so the next drag reached Cubase 1.5 s before this
+      // release did during playback.
+      fader.setProcessValue(s.device, 0.3);
+      s.send(Omc.MSG.GESTURE_END, { ...key, finalValue14: Math.round(0.5 * 16383), cancelled: false });
+      const volume = s.mock.bankChannels[0].mValue.mVolume.process();
+      assert(Math.abs(volume - 0.3) < 0.001, `the fader went back to ${volume}`);
+    },
+
+    'a release that arrives after two quick touches does not undo the second'() {
+      const s = startSession();
+      const targetId = s.mock.bankChannels[0].getUniqueIDString();
+      const key = { domain: 0, slot: 0, paramIndex: 0 };
+      const fader = s.mock.midiInHandlers['pb:0'];
+      // Both touches' positions arrived before the first touch itself, 213 ms apart.
+      fader.setProcessValue(s.device, 0.5);
+      fader.setProcessValue(s.device, 0.3);
+      s.send(Omc.MSG.GESTURE_BEGIN, { ...key, targetId });
+      s.send(Omc.MSG.GESTURE_END, { ...key, finalValue14: Math.round(0.5 * 16383), cancelled: false });
+      const volume = s.mock.bankChannels[0].mValue.mVolume.process();
+      assert(Math.abs(volume - 0.3) < 0.001, `the fader went back to ${volume}`);
+    },
+
     'automation that moved a held control is delivered after release'() {
       const s = startSession();
       const targetId = s.mock.bankChannels[0].getUniqueIDString();

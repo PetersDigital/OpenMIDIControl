@@ -12,6 +12,7 @@ import 'package:app/core/protocol/mixer/mixer_state.dart';
 import 'package:app/core/protocol/mixer/omc_host_mixer_adapter.dart';
 import 'package:app/core/protocol/mixer/surface_action_dispatcher.dart';
 import 'package:app/core/protocol/omc_host/omc_host_capabilities.dart';
+import 'package:app/core/protocol/omc_host/omc_host_cc_transport.dart';
 import 'package:app/core/protocol/omc_host/omc_host_coordinator.dart';
 import 'package:app/core/protocol/omc_host/omc_host_message.dart';
 import 'package:app/core/protocol/omc_host/omc_host_protocol_node.dart';
@@ -197,6 +198,92 @@ void main() {
   });
 
   group('SurfaceActionDispatcher', () {
+    test(
+      'a touch reaches the host at once while a release waits for its ACK',
+      () {
+        // Cubase confirms on its next idle tick. A touch queued behind a release
+        // left the host echoing the touched fader while it moved.
+        final session = OmcHostSession();
+        session.beginHandshake(clientName: 'Test', nowMs: 0);
+        session.handleInbound(
+          const OmcHostEnvelope(
+            sessionId: 5,
+            sequence: 0,
+            payload: OmcWelcomePayload(
+              hostMajor: 1,
+              hostMinor: 0,
+              assignedSessionId: 5,
+              capabilities: 0x1FFF,
+              adapterName: 'Cubase',
+              hostVersion: '16.0.5',
+            ),
+          ),
+        );
+        final dispatcher = SurfaceActionDispatcher(omcSession: session);
+        final owner = Object();
+        final receiver = OmcHostCcLaneReceiver(
+          channel: OmcHostCcConstants.controlChannel,
+        );
+        List<OmcHostEnvelope> sent(Iterable<int> words) => [
+          for (final word in words)
+            if ((word >>> 16) & 0x0F == OmcHostCcConstants.controlChannel)
+              if (receiver.handleCc((word >>> 8) & 0x7F, word & 0x7F)
+                  case OmcHostLaneEnvelopeReady(:final envelope))
+                envelope,
+        ];
+        SurfaceDispatchResult touch(int slot, int nowMs) =>
+            dispatcher.beginGesture(
+              protocol: SurfaceProtocol.openHostProtocol,
+              routeGeneration: 1,
+              hostSessionId: 5,
+              trackId: 'track-$slot',
+              domain: OmcHostDomain.mixer,
+              slot: slot,
+              paramIndex: 0,
+              owner: owner,
+              nowMs: nowMs,
+            );
+        void confirm(OmcHostEnvelope envelope) => session.handleInbound(
+          OmcHostEnvelope(
+            sessionId: 5,
+            sequence: 0,
+            payload: OmcAckPayload(
+              ackedSequence: envelope.sequence,
+              ackedType: envelope.type,
+            ),
+          ),
+        );
+
+        confirm(sent(touch(0, 10).midiEvents.map((e) => e.ump)).single);
+        final release = sent(
+          dispatcher
+              .endGesture(
+                protocol: SurfaceProtocol.openHostProtocol,
+                currentRouteGeneration: 1,
+                currentHostSessionId: 5,
+                currentTrackId: 'track-0',
+                domain: OmcHostDomain.mixer,
+                slot: 0,
+                paramIndex: 0,
+                owner: owner,
+                finalValue14: 8000,
+                nowMs: 20,
+              )
+              .midiEvents
+              .map((e) => e.ump),
+        ).single;
+
+        final next = sent(touch(1, 30).midiEvents.map((e) => e.ump));
+        expect(next.map((e) => e.payload), [isA<OmcGestureBeginPayload>()]);
+        expect((next.single.payload as OmcGestureBeginPayload).slot, 1);
+
+        // The release it overtook is sent again, so the host still gets it.
+        confirm(next.single);
+        final repeated = sent(session.drainOutboundUmp(40));
+        expect(repeated.map((e) => e.sequence), [release.sequence]);
+      },
+    );
+
     test(
       'translates actions for MCU and OMC-HP and enforces gesture lease context',
       () {

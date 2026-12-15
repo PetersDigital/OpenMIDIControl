@@ -35,6 +35,9 @@ The format is based on **Keep a Changelog**, and this project adheres to **Seman
 - Reloading scripts in Cubase 16 no longer drops the OpenMIDIControl surface. The script had a direct link to the selected track, which Cubase does not survive on reload.
 - The Cubase mixer bank reaches a selected track more than one bank away. Every second bank step used to be lost.
 - After a Network MIDI 2.0 reconnect, Cubase keeps the OpenMIDIControl surface instead of reporting Missing Ports. The phone reuses its last UDP port, so Windows keeps the same endpoint.
+- A fader no longer jumps back to an earlier position after quick successive touches during playback. A release could reach Cubase more than a second after the next drag had moved the fader, and Cubase then applied the older position. The app now sends a fader's last position as a pitch bend, and the Cubase script no longer applies the position carried by a release.
+- After a release, the app keeps a fader where the finger left it until Cubase reports that position, so dB text updates sent during the drag cannot move it back.
+- A touch reaches Cubase at once, without waiting for Cubase to confirm the previous release.
 
 [Full Changelog](https://github.com/PetersDigital/OpenMIDIControl/compare/v0.6.1...HEAD)
 
