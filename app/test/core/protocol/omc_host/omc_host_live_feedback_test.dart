@@ -806,6 +806,23 @@ void main() {
       host.mixerSnapshot(2, nowMs: 100);
       expect(host.first.meter.levelCode, 90);
     });
+
+    test('takes the clip light from the host', () {
+      final host = _Host()..mixerSnapshot(1);
+      host.coordinator.handleRouterFeedback(
+        const OmcHostClipFeedback(strip: 0, clipped: true),
+        nowMs: 50,
+      );
+      expect(host.first.meter.overload, isTrue);
+      // A reloaded script reports a light Cubase cleared only through its snapshot.
+      host.mixerSnapshot(2, nowMs: 100);
+      expect(host.first.meter.overload, isFalse);
+      host
+        ..begin(3, nowMs: 200)
+        ..strip(3, flags: OmcHostStripFlag.clip, nowMs: 200)
+        ..end(3, 1, nowMs: 200);
+      expect(host.first.meter.overload, isTrue);
+    });
   });
 
   test('host text stays visible while a value moves', () {

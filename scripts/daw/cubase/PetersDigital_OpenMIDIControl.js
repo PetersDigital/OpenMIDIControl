@@ -2031,6 +2031,16 @@ function emitMeters(state, device, tNow) {
                 }
             }
         }
+        // Reset Meters clears Cubase's clip lights without a callback. Clips themselves
+        // arrive through it, so a read only clears a light.
+        var clipSv = slots[m].surfaces.clip;
+        if (clipSv && slotCache.clip) {
+            var polledClip = safeCall(clipSv, 'getProcessValue', [device]);
+            if (typeof polledClip === 'number' && polledClip < 0.5) {
+                slotCache.clip = false;
+                slotCache.dirtyClip = true;
+            }
+        }
         if (slotCache.dirtyMeter) {
             slotCache.dirtyMeter = false;
             sendCc(device, METER_CHANNEL, m + 1, slotCache.meter7);

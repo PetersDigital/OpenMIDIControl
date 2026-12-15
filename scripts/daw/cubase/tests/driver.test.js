@@ -895,6 +895,19 @@ function drainEnvelopes(mock) {
       assert(largestBurst <= 16, `unconfirmed frames: ${largestBurst}`);
     },
 
+    'a clip light cleared without a callback goes out in the app'() {
+      const s = startSession();
+      const clip = s.mock.bankChannels[0].mValue.mVUMeterClip;
+      clip.emit(s.device, 1);
+      s.idle(5);
+      const clipCc = (out) => out.raw.filter((m) => m[0] === 0xBD && m[1] === 10).map((m) => m[2]);
+      assert.deepStrictEqual(clipCc(s.take()), [127]);
+      // Cubase 16 Reset Meters cleared its clip lights without telling the app.
+      clip.setProcess(0);
+      s.idle(5);
+      assert.deepStrictEqual(clipCc(s.take()), [0]);
+    },
+
     'replies leave at once'() {
       const s = startSession();
       s.send(Omc.MSG.PING, { nonce: 7 });

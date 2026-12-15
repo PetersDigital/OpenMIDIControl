@@ -399,8 +399,9 @@ final class OmcHostMixerAdapter {
     return _state;
   }
 
-  /// Meters are never part of a snapshot, and live values that changed while it
-  /// was in transit are newer than its records.
+  /// Meter levels are never part of a snapshot, and live values that changed while
+  /// it was in transit are newer than its records. The clip light is: a reloaded
+  /// script reports one Cubase cleared meanwhile only there.
   MixerStripState _keepNewerLiveState(
     MixerStripState next,
     MixerStripState live,
@@ -421,8 +422,18 @@ final class OmcHostMixerAdapter {
       MixerParameterState current,
     ) => value(_switchParamBase + button.index, fromSnapshot, current);
 
+    final clipped = next.meter.overload;
     return next.copyWith(
-      meter: live.meter,
+      meter: live.meter.isAvailable || clipped
+          ? MixerMeterState(
+              availability: MixerAvailability.available,
+              level: live.meter.level,
+              levelCode: live.meter.levelCode,
+              aboveRange: live.meter.aboveRange,
+              overload: clipped,
+              updatedAtMs: live.meter.updatedAtMs,
+            )
+          : live.meter,
       volume: value(0, next.volume, live.volume),
       pan: value(1, next.pan, live.pan),
       recordEnable: button(
@@ -878,6 +889,13 @@ final class OmcHostMixerAdapter {
       automationWrite: switchState(1 << 7, OmcHostStripFlag.automationWrite),
       editorOpen: switchState(1 << 9, OmcHostStripFlag.editorOpen),
       instrumentOpen: switchState(1 << 10, OmcHostStripFlag.instrumentOpen),
+      meter: (s.flags & OmcHostStripFlag.clip) != 0
+          ? MixerMeterState(
+              availability: MixerAvailability.available,
+              overload: true,
+              updatedAtMs: nowMs,
+            )
+          : const MixerMeterState(),
       updatedAtMs: nowMs,
     );
   }

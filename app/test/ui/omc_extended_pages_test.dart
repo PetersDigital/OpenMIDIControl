@@ -402,7 +402,9 @@ void main() {
       expect(find.text('EQ'), findsOneWidget);
       expect(find.text('SENDS'), findsOneWidget);
       expect(find.text('Lead Vox Dry'), findsOneWidget);
-      expect(find.text('-3.20 dB'), findsNWidgets(8));
+      // The first strip is reported clipped, so its readout shows the clip.
+      expect(find.text('-3.20 dB'), findsNWidgets(7));
+      expect(find.text('CLIP'), findsOneWidget);
       expect(find.text('Off'), findsOneWidget);
       expect(find.text('STEREO OUT'), findsOneWidget);
       expect(find.text('0.00 dB'), findsOneWidget);
