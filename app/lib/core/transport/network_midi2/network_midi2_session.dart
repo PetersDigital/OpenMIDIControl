@@ -559,9 +559,15 @@ final class NetworkMidi2Session {
     _receivedCommands++;
     final distance = (command.specific - _receiveSequence) & _mask;
     if (distance >= 0x8000) {
-      // Repeats of recent commands are normal redundancy; only a sender far
-      // behind the window has lost step with this session.
-      if (distance < 0x10000 - _slots) _droppedOld++;
+      // Repeats of recent commands are normal redundancy. A sender far behind
+      // the window has lost step with this session: Windows keeps counting from
+      // an old session when the app invites again from the same port after it
+      // was killed, and drops the app's packets as old in turn. Until the
+      // peer's first command after a reset, old commands were in flight.
+      if (distance < 0x10000 - _slots) {
+        _droppedOld++;
+        if (!_awaitingResetZero) _beginReset(nowMs);
+      }
       return;
     }
     if (_awaitingResetZero && distance != 0) {

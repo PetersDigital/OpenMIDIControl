@@ -494,11 +494,8 @@ void main() {
       // A repeat of a delivered command is normal redundancy, not too old.
       session.receive(_datagram(NetworkMidi2Code.ump, 0, _nextPitch), 2);
       expect(session.stats.droppedOld, 0);
-      // A sender far behind the window has lost step with this session.
-      session.receive(_datagram(NetworkMidi2Code.ump, 0x9000, _nextPitch), 2);
       session.receive(_datagram(NetworkMidi2Code.ump, 3, _release), 3);
-      expect(session.stats.received, 4);
-      expect(session.stats.droppedOld, 1);
+      expect(session.stats.received, 3);
       session.tick(13);
       expect(peer.last.code, NetworkMidi2Code.retransmitRequest);
       expect(session.stats.retransmitRequests, 1);
@@ -506,6 +503,28 @@ void main() {
       expect(peer.last.code, NetworkMidi2Code.reset);
       expect(session.stats.resets, 1);
       expect(peer.received, [_pitch]);
+    });
+
+    test('a peer still counting from an old session is reset at once', () {
+      // Windows accepts a client that invites again from the same port, as the
+      // app does after it was killed, and keeps the old session's numbers.
+      final pair = _connected();
+      final session = pair.client.session;
+      session.receive(_datagram(NetworkMidi2Code.ump, 0x9000, _pitch), 1);
+      expect(session.stats.droppedOld, 1);
+      expect(pair.client.last.code, NetworkMidi2Code.reset);
+      expect(session.stats.resets, 1);
+      expect(pair.client.received, isEmpty);
+
+      pair.client.deliverTo(pair.host, 2);
+      pair.host.deliverTo(pair.client, 2);
+      expect(session.state, NetworkMidi2State.established);
+      // Packets already in flight before the reset are not a new loss of step.
+      session.receive(_datagram(NetworkMidi2Code.ump, 0x9001, _pitch), 2);
+      expect(session.state, NetworkMidi2State.established);
+      pair.host.session.sendUmp(_release, 3);
+      pair.host.deliverTo(pair.client, 3);
+      expect(pair.client.received, [_release]);
     });
 
     test('unrecoverable gap and missing reset reply end cleanly', () {
