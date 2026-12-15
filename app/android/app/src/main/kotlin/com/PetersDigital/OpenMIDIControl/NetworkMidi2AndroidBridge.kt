@@ -72,6 +72,11 @@ internal class NetworkMidi2AndroidBridge(
     private var foregroundServiceStarted = false
     private var screenWakeLock: PowerManager.WakeLock? = null
 
+    // How long a live session outlasts leaving the app; 0 releases it at once.
+    private var keepAliveMs = 15 * 60_000L
+    private var keptAlive = false
+    private val releaseKeptAlive = Runnable { releaseBackgroundSession() }
+
     private val screenEvents = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_SCREEN_OFF) {
@@ -124,6 +129,8 @@ internal class NetworkMidi2AndroidBridge(
         foreground = value
         if (!value && (!power.isInteractive || screenOff) && retainScreenOffSession()) return
         if (value) {
+            handler.removeCallbacks(releaseKeptAlive)
+            keptAlive = false
             background = false
             screenOff = false
             releaseScreenWakeLock()
@@ -138,12 +145,33 @@ internal class NetworkMidi2AndroidBridge(
         foreground = false
         if (!power.isInteractive && retainScreenOffSession()) return
         background = true
+        if (keptAlive || (keepAliveMs > 0 && sessionNetwork != null && foregroundServiceStarted)) {
+            // Keep the service and socket so the DAW keeps this endpoint.
+            if (!keptAlive) {
+                keptAlive = true
+                handler.postDelayed(releaseKeptAlive, keepAliveMs)
+            }
+            if (power.isInteractive) {
+                screenOff = false
+                releaseScreenWakeLock()
+            }
+            applyWifiLock()
+            emitLifecycle("backgroundRetained")
+            return
+        }
+        stopLanActivity()
+        emitLifecycle("background")
+    }
+
+    private fun releaseBackgroundSession() {
+        if (closed || !keptAlive) return
+        keptAlive = false
         stopLanActivity()
         emitLifecycle("background")
     }
 
     private fun retainScreenOffSession(): Boolean {
-        if (closed || background || sessionNetwork == null || !foregroundServiceStarted) return false
+        if (closed || (background && !keptAlive) || sessionNetwork == null || !foregroundServiceStarted) return false
         if (screenOff) return true
         screenWakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OpenMIDIControl:NetworkMIDIScreenOff")
             .apply {
@@ -191,6 +219,7 @@ internal class NetworkMidi2AndroidBridge(
         if (closed) return
         sink = events
         emitLifecycle(when {
+            keptAlive -> "backgroundRetained"
             background -> "background"
             screenOff -> "screenOff"
             foreground -> "foreground"
@@ -255,10 +284,15 @@ internal class NetworkMidi2AndroidBridge(
                     result.success(null)
                 }
                 "resolveHost" -> resolveHost(requireLan(call), requireNotNull(call.argument<String>("host")), result)
+                "setBackgroundKeepAlive" -> {
+                    val minutes = call.argument<Number>("minutes")?.toLong() ?: 0L
+                    keepAliveMs = minutes.coerceIn(0L, 24 * 60L) * 60_000L
+                    result.success(null)
+                }
                 "setSessionActive" -> {
                     sessionNetwork = if (call.argument<Boolean>("active") == true) {
                         val network = call.argument<Number>("networkId")?.toLong()
-                        network?.takeIf { it == lan?.network?.networkHandle && !background }
+                        network?.takeIf { it == lan?.network?.networkHandle && (!background || keptAlive) }
                     } else {
                         null
                     }
@@ -373,6 +407,7 @@ internal class NetworkMidi2AndroidBridge(
     fun close() {
         if (closed) return
         closed = true
+        handler.removeCallbacks(releaseKeptAlive)
         appContext.unregisterReceiver(screenEvents)
         onCancel(null)
         methods.setMethodCallHandler(null)

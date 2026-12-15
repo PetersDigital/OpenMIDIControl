@@ -18,6 +18,8 @@ typedef NetworkMidi2PortConfig = ({
   NetworkMidi2Identity identity,
   int group,
   String bindAddress,
+
+  /// The UDP port to listen on, or 0 for any. A port in use gives way to any.
   int bindPort,
   String? remoteHost,
   int? remotePort,
@@ -172,6 +174,22 @@ final class NetworkMidi2Port {
 
   void suspend(int generation) => _commands?.send((generation, 'suspend'));
 
+  /// Asks the worker for the counters of its current session.
+  Future<NetworkMidi2Stats?> readStats() async {
+    final commands = _commands;
+    if (commands == null) return null;
+    final reply = ReceivePort();
+    commands.send(('stats', reply.sendPort));
+    try {
+      return await reply.first.timeout(const Duration(seconds: 1))
+          as NetworkMidi2Stats?;
+    } on TimeoutException {
+      return null;
+    } finally {
+      reply.close();
+    }
+  }
+
   Future<void> close() => _closeFuture ??= _close();
 
   Future<void> _close() async {
@@ -185,6 +203,17 @@ final class NetworkMidi2Port {
       unawaited(_events.close());
     }
     _commands = null;
+  }
+}
+
+/// Binds [port], or any free port when another socket already holds it.
+Future<RawDatagramSocket> _bindSocket(InternetAddress address, int port) async {
+  if (port == 0) return RawDatagramSocket.bind(address, 0);
+  try {
+    // Without address reuse, a socket still holding the port refuses the bind.
+    return await RawDatagramSocket.bind(address, port, reuseAddress: false);
+  } on SocketException {
+    return RawDatagramSocket.bind(address, 0);
   }
 }
 
@@ -221,7 +250,7 @@ Future<void> _runNetworkMidi2Port(
       group: config.group,
       identity: midiCiBuildIdentity(),
     );
-    final socket = await RawDatagramSocket.bind(bind, config.bindPort);
+    final socket = await _bindSocket(bind, config.bindPort);
     _Worker(
       output,
       config,
@@ -332,6 +361,8 @@ final class _Worker {
           }
           session.close(now);
         }
+      case ('stats', final SendPort reply):
+        reply.send(session?.stats);
       case (final int generation, final bool approve)
           when generation == _generation &&
               session?.state == NetworkMidi2State.waitingForApproval &&

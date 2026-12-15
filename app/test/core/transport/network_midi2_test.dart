@@ -426,7 +426,9 @@ void main() {
       expect(peer.sent, isEmpty);
       peer.session.tick(16);
       expect(_umpWords(peer.last), _nextPitch);
+      expect(peer.session.mergedMoves, 1);
       peer.session.sendUmp(_pitch, 17, continuous: true, isFinal: true);
+      expect(peer.session.mergedMoves, 1);
       expect(_umpWords(peer.last), _pitch);
       peer.session.tick(217);
       expect(peer.last.code, NetworkMidi2Code.ump);
@@ -484,6 +486,27 @@ void main() {
         expect(responding.session.state, NetworkMidi2State.established);
       },
     );
+
+    test('counts what arrives, what is too old and every repair', () {
+      final peer = _connected().client;
+      final session = peer.session;
+      session.receive(_datagram(NetworkMidi2Code.ump, 0, _pitch), 1);
+      // A repeat of a delivered command is normal redundancy, not too old.
+      session.receive(_datagram(NetworkMidi2Code.ump, 0, _nextPitch), 2);
+      expect(session.stats.droppedOld, 0);
+      // A sender far behind the window has lost step with this session.
+      session.receive(_datagram(NetworkMidi2Code.ump, 0x9000, _nextPitch), 2);
+      session.receive(_datagram(NetworkMidi2Code.ump, 3, _release), 3);
+      expect(session.stats.received, 4);
+      expect(session.stats.droppedOld, 1);
+      session.tick(13);
+      expect(peer.last.code, NetworkMidi2Code.retransmitRequest);
+      expect(session.stats.retransmitRequests, 1);
+      session.tick(253);
+      expect(peer.last.code, NetworkMidi2Code.reset);
+      expect(session.stats.resets, 1);
+      expect(peer.received, [_pitch]);
+    });
 
     test('unrecoverable gap and missing reset reply end cleanly', () {
       final peer = _connected().client;

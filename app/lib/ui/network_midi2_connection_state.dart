@@ -35,6 +35,7 @@ typedef NetworkMidi2ConnectionState = ({
   String? rememberedHost,
   String? connectedPeerKey,
   String? error,
+  int backgroundKeepAliveMinutes,
 });
 
 enum NetworkMidi2ConnectionPhase {
@@ -118,13 +119,23 @@ final class NetworkMidi2ConnectionController {
     });
     _preferences = SharedPreferences.getInstance();
     _restored = _restoreHost();
+    unawaited(_restoreKeepAlive());
   }
+
+  /// Minutes the phone keeps a live session after the app is left; 0 is Off.
+  static const backgroundKeepAliveChoices = [0, 5, 15, 30, 60];
+  static const defaultBackgroundKeepAliveMinutes = 15;
+  static const _keepAliveKey = 'network_midi2_background_keep_alive_minutes_v1';
 
   static const _channelName = 'com.petersdigital.openmidicontrol/network_midi2';
   static const _native = MethodChannel(_channelName);
   static const _events = EventChannel('${_channelName}_events');
   static const _identityKey = 'network_midi2_product_instance_v1';
   static const _hostKey = 'network_midi2_host_v1';
+
+  /// The phone's last UDP port. Windows names the DAW's endpoint after it, so
+  /// keeping it lets the DAW find the same port after a reconnect.
+  static const _localPortKey = 'network_midi2_local_port_v1';
   final MidiService _service;
   final _changes = StreamController<NetworkMidi2ConnectionState>.broadcast();
   final _peers = <String, NetworkMidi2Peer>{};
@@ -152,6 +163,10 @@ final class NetworkMidi2ConnectionController {
   bool _browsing = false;
   bool _browseRequested = false;
   bool _background = false;
+
+  /// Away from the app while the phone still holds the session.
+  bool _keptAlive = false;
+  int _keepAliveMinutes = defaultBackgroundKeepAliveMinutes;
   bool _disposed = false;
   bool _forceRebind = false;
   Timer? _bindingRetry;
@@ -169,6 +184,7 @@ final class NetworkMidi2ConnectionController {
     rememberedHost: _remembered?.name,
     connectedPeerKey: _connectedPeerKey,
     error: _error,
+    backgroundKeepAliveMinutes: _keepAliveMinutes,
   );
 
   Stream<NetworkMidi2ConnectionState> watch() => Stream.multi((listener) {
@@ -239,6 +255,44 @@ final class NetworkMidi2ConnectionController {
   }
 
   Future<void> stop() => _setTarget(null);
+
+  /// Sets how long a live session outlasts leaving the app, then saves it.
+  Future<void> setBackgroundKeepAlive(int minutes) async {
+    if (!backgroundKeepAliveChoices.contains(minutes)) {
+      throw ArgumentError.value(minutes, 'minutes');
+    }
+    _keepAliveMinutes = minutes;
+    _notify();
+    _pushKeepAlive();
+    final prefs = await _preferences;
+    if (!await prefs.setInt(_keepAliveKey, minutes)) {
+      _report('Could not save the background connection limit.');
+    }
+  }
+
+  Future<void> _restoreKeepAlive() async {
+    try {
+      final saved = (await _preferences).get(_keepAliveKey);
+      if (_disposed) return;
+      if (saved is int && backgroundKeepAliveChoices.contains(saved)) {
+        _keepAliveMinutes = saved;
+        _notify();
+      }
+    } on Object {
+      // The default limit applies.
+    }
+    if (!_disposed) _pushKeepAlive();
+  }
+
+  void _pushKeepAlive() {
+    unawaited(
+      _native
+          .invokeMethod<void>('setBackgroundKeepAlive', {
+            'minutes': _keepAliveMinutes,
+          })
+          .catchError((Object _) {}),
+    );
+  }
 
   Future<void> resumeHost() async {
     if (_remembered case final host?) await _setTarget(host);
@@ -417,7 +471,7 @@ final class NetworkMidi2ConnectionController {
       await _closeBinding();
       if (!_current(revision)) return;
     }
-    if (_background && _retainsClientSession) return;
+    if (_background && (_keptAlive || _retainsClientSession)) return;
     if (_background || lan == null || target == null) {
       await _closeBinding();
       return;
@@ -449,7 +503,13 @@ final class NetworkMidi2ConnectionController {
     await _closeBinding();
     if (!_current(revision)) return;
     final identity = await (_identity ??= _loadIdentity());
+    final prefs = await _preferences;
     if (!_current(revision)) return;
+    final savedPort = prefs.get(_localPortKey);
+    final preferredPort =
+        savedPort is int && savedPort > 0 && savedPort <= 0xFFFF
+        ? savedPort
+        : 0;
     final address = rawAddress == null
         ? null
         : InternetAddress.tryParse(rawAddress)?.type == InternetAddressType.IPv4
@@ -472,13 +532,17 @@ final class NetworkMidi2ConnectionController {
         identity: identity,
         group: 0,
         bindAddress: lan.address,
-        bindPort: 0,
+        bindPort: preferredPort,
         remoteHost: address,
         remotePort: port,
       ), expectedProductInstanceId: target.productInstanceId);
       if (!_current(revision)) {
         await _closeBinding();
         return;
+      }
+      final opened = _localPort;
+      if (opened != null && opened != preferredPort) {
+        unawaited(prefs.setInt(_localPortKey, opened));
       }
       if (target.hosting && _localPort != null) {
         await _advertise(lan, _localPort!);
@@ -616,13 +680,24 @@ final class NetworkMidi2ConnectionController {
       case 'lifecycle':
         switch (event['state']) {
           case 'inactive':
-            if (_retainsClientSession) _service.suspendNetworkMidi();
+            // Without a keep-alive Android may cut the network once the app
+            // is left, and a failed send would close the socket.
+            if (_retainsClientSession && _keepAliveMinutes == 0) {
+              _service.suspendNetworkMidi();
+            }
+          case 'backgroundRetained':
+            // The phone keeps its network service: the socket stays live.
+            _background = true;
+            _keptAlive = true;
+            _cancelBindingRetry();
+            _notify();
           case 'screenOff':
             // A screen lock can arrive after Android first reports inactivity.
             // Resume UDP on the same session if that event suspended the worker.
             _service.probeNetworkMidi();
           case 'background':
             _background = true;
+            _keptAlive = false;
             _cancelBindingRetry();
             if (_retainsClientSession) {
               // A BYE removes the Windows endpoint that the DAW has open.
@@ -638,6 +713,7 @@ final class NetworkMidi2ConnectionController {
           case 'foreground':
             final wasBackground = _background;
             _background = false;
+            _keptAlive = false;
             final retained = _retainsClientSession;
             if (!wasBackground || retained) _service.probeNetworkMidi();
             if (retained) _setLock(true);
@@ -707,7 +783,10 @@ final class NetworkMidi2ConnectionController {
   void _onSession(NetworkMidi2PortStatus? status) {
     if (_disposed) return;
     _session = status;
-    if (_background && _bound != null && !_retainsClientSession) {
+    if (_background &&
+        !_keptAlive &&
+        _bound != null &&
+        !_retainsClientSession) {
       _loseNativeBinding();
       unawaited(_schedule());
       _notify();
@@ -717,7 +796,7 @@ final class NetworkMidi2ConnectionController {
         status?.state == NetworkMidi2State.established &&
         _bound != null &&
         _bound?.lan == _lan &&
-        !_background;
+        (!_background || _keptAlive);
     _setLock(active);
     if (active) {
       _error = null;

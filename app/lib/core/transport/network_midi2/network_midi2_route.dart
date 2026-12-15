@@ -112,6 +112,8 @@ final class NetworkMidi2Route extends MidiPortBackend {
     if (generation != null) _port?.decide(generation, approve: approve);
   }
 
+  Future<NetworkMidi2Stats?> readStats() async => _port?.readStats();
+
   void probe() {
     final generation = _status?.generation;
     if (generation != null) _port?.probe(generation);

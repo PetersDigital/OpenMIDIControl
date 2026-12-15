@@ -7,6 +7,16 @@ import 'network_midi2_codec.dart';
 
 enum NetworkMidi2Role { host, client }
 
+/// Session counters: commands received, those dropped as far behind the
+/// window, repair requests sent, resets, and outgoing moves merged.
+typedef NetworkMidi2Stats = ({
+  int received,
+  int droppedOld,
+  int retransmitRequests,
+  int resets,
+  int mergedMoves,
+});
+
 enum NetworkMidi2State {
   idle,
   inviting,
@@ -141,6 +151,23 @@ final class NetworkMidi2Session {
   int _requestDelay = _gapDelayMs;
   bool _awaitingResetZero = false;
   int _motionLength = 0;
+
+  /// Moves replaced by a newer value before they were sent.
+  int get mergedMoves => _mergedMoves;
+  int _mergedMoves = 0;
+
+  /// Counters for the diagnostics card; they cover the whole session.
+  NetworkMidi2Stats get stats => (
+    received: _receivedCommands,
+    droppedOld: _droppedOld,
+    retransmitRequests: _retransmitRequests,
+    resets: _resets,
+    mergedMoves: _mergedMoves,
+  );
+  int _receivedCommands = 0;
+  int _droppedOld = 0;
+  int _retransmitRequests = 0;
+  int _resets = 0;
   int _motionAt = 0;
   int _emptyRemaining = 0;
   int _emptyAt = 0;
@@ -244,6 +271,8 @@ final class NetworkMidi2Session {
       offset = _motionLength;
       _motionOffsets[key] = offset;
       _motionLength += words.length;
+    } else {
+      _mergedMoves++;
     }
     _motion.setRange(offset, offset + words.length, words);
     return true;
@@ -339,6 +368,7 @@ final class NetworkMidi2Session {
         return;
       }
       _sendControl(NetworkMidi2Code.retransmitRequest, _receiveSequence, 0);
+      _retransmitRequests++;
       _requestDelay *= 2;
       final retryAt = nowMs + _requestDelay;
       _requestAt = retryAt < _requestDeadline ? retryAt : _requestDeadline;
@@ -476,7 +506,10 @@ final class NetworkMidi2Session {
         }
       case NetworkMidi2Code.reset:
         _sendControl(NetworkMidi2Code.resetReply);
-        if (!_awaitingResetZero) _completeReset(nowMs);
+        if (!_awaitingResetZero) {
+          _resets++;
+          _completeReset(nowMs);
+        }
       case NetworkMidi2Code.resetReply:
         // Ignore a duplicate reply to a reset already completed.
         break;
@@ -523,8 +556,14 @@ final class NetworkMidi2Session {
   }
 
   void _receiveUmp(NetworkMidi2Command command, int nowMs) {
+    _receivedCommands++;
     final distance = (command.specific - _receiveSequence) & _mask;
-    if (distance >= 0x8000) return;
+    if (distance >= 0x8000) {
+      // Repeats of recent commands are normal redundancy; only a sender far
+      // behind the window has lost step with this session.
+      if (distance < 0x10000 - _slots) _droppedOld++;
+      return;
+    }
     if (_awaitingResetZero && distance != 0) {
       if (_requestAt == null) _scheduleGap(nowMs);
       return;
@@ -623,6 +662,7 @@ final class NetworkMidi2Session {
   }
 
   void _beginReset(int nowMs) {
+    _resets++;
     _discardTraffic();
     _state = NetworkMidi2State.resetting;
     _deadline = nowMs + _resetTimeoutMs;

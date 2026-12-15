@@ -193,6 +193,26 @@ void main() {
   );
 
   test(
+    'reconnects from the local port it used last, also after a restart',
+    () async {
+      // Windows names the DAW's port after the phone's address and port, so a
+      // new port leaves Cubase holding a port that no longer exists.
+      await initialLan();
+      await connection.connectManual('studio.local', 55040);
+      expect(service.opened.single.bindPort, 0);
+
+      final rebound = see((state) => state.localPort == 55042);
+      lan(2, '192.0.2.11');
+      await rebound;
+      expect(service.opened.last.bindPort, 55041);
+
+      await restart();
+      await see((state) => state.localPort == 55043);
+      expect(service.opened.last.bindPort, 55042);
+    },
+  );
+
+  test(
     'hosts on the bound socket, probes on resume, and re-advertises after background',
     () async {
       await initialLan();
@@ -312,6 +332,109 @@ void main() {
       },
     );
   }
+
+  Future<void> connectClient() async {
+    await initialLan();
+    await connection.connectManual('192.0.2.20', 55040);
+    final connected = see(
+      (state) => state.phase == NetworkMidi2ConnectionPhase.connected,
+    );
+    service.statuses.add((
+      generation: 1,
+      state: NetworkMidi2State.established,
+      peer: (name: 'Studio', productInstanceId: 'peer-id'),
+      end: null,
+    ));
+    await connected;
+  }
+
+  group('staying connected in the background', () {
+    test('lasts 15 minutes unless the user picks another limit', () async {
+      final told = nextCall('setBackgroundKeepAlive');
+      await restart();
+      expect((await told).arguments, {'minutes': 15});
+      expect(connection.state.backgroundKeepAliveMinutes, 15);
+
+      final changed = nextCall('setBackgroundKeepAlive');
+      await connection.setBackgroundKeepAlive(30);
+      expect((await changed).arguments, {'minutes': 30});
+      await restart();
+      expect(connection.state.backgroundKeepAliveMinutes, 30);
+    });
+
+    test(
+      'keeps the socket working while the phone holds the session',
+      () async {
+        await connectClient();
+        calls.clear();
+        platform.success({'type': 'lifecycle', 'state': 'inactive'});
+        platform.success({'type': 'lifecycle', 'state': 'backgroundRetained'});
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        service.statuses.add((
+          generation: 1,
+          state: NetworkMidi2State.established,
+          peer: (name: 'Studio', productInstanceId: 'peer-id'),
+          end: null,
+        ));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(service.suspends, 0);
+        expect(service.closes, 0);
+        expect(
+          calls.where((call) => call.method == 'setSessionActive'),
+          isEmpty,
+          reason: 'the phone keeps its network service while away',
+        );
+
+        platform.success({'type': 'lifecycle', 'state': 'foreground'});
+        await Future<void>.delayed(Duration.zero);
+        expect(service.probes, 1);
+        expect(service.opened, hasLength(1));
+      },
+    );
+
+    test('keeps a hosted session while away', () async {
+      await initialLan();
+      await connection.host();
+      final connected = see(
+        (state) => state.phase == NetworkMidi2ConnectionPhase.connected,
+      );
+      final established = (
+        generation: 1,
+        state: NetworkMidi2State.established,
+        peer: (name: 'Studio', productInstanceId: 'peer-id'),
+        end: null,
+      );
+      service.statuses.add(established);
+      await connected;
+      platform.success({'type': 'lifecycle', 'state': 'backgroundRetained'});
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      service.statuses.add(established);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(service.closes, 0);
+      expect(connection.state.localPort, 55041);
+    });
+
+    test('lets go like before once the limit runs out', () async {
+      await connectClient();
+      platform.success({'type': 'lifecycle', 'state': 'backgroundRetained'});
+      final unlocked = nextCall(
+        'setSessionActive',
+        (call) => call.arguments['active'] == false,
+      );
+      platform.success({'type': 'lifecycle', 'state': 'background'});
+      await unlocked;
+      expect(service.suspends, 1);
+      expect(service.closes, 0);
+    });
+
+    test('Off pauses the socket as soon as the app is left', () async {
+      await connectClient();
+      await connection.setBackgroundKeepAlive(0);
+      platform.success({'type': 'lifecycle', 'state': 'inactive'});
+      await Future<void>.delayed(Duration.zero);
+      expect(service.suspends, 1);
+    });
+  });
 
   test('retains a live client on the same LAN while the app is away', () async {
     await initialLan();
