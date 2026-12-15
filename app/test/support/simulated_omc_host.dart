@@ -31,8 +31,14 @@ final class SimulatedOmcHost {
 
   /// When false, frames are processed but never confirmed.
   bool confirmFrames = true;
+
+  /// When false, the port is open but no script is listening.
+  bool online = true;
   int trackOffset = 0;
   int selectedTrack = 0;
+
+  /// A lock an older session may have left set on the host.
+  bool followLocked = false;
 
   final List<OmcHostEnvelope> envelopes = <OmcHostEnvelope>[];
   final List<int> seenWords = <int>[];
@@ -154,6 +160,7 @@ final class SimulatedOmcHost {
     _tickTimer = null;
     final words = _pendingInput.values.toList(growable: false);
     _pendingInput.clear();
+    if (!online) return;
     for (final word in words) {
       seenWords.add(word);
       final channel = (word >> 16) & 0xF;
@@ -255,7 +262,7 @@ final class SimulatedOmcHost {
       revision: revision,
       bankOffset: trackOffset,
       totalVisibleTracks: 24,
-      followLocked: false,
+      followLocked: followLocked,
       selectedSlot: slot >= 0 && slot < 8 ? slot : -1,
       selectedTrackId: 'tr-$selectedTrack',
     );

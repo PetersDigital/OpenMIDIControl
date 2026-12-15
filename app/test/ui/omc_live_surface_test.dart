@@ -8,13 +8,16 @@ import 'package:app/core/models/page_templates.dart';
 import 'package:app/core/protocol/mixer/surface_action_dispatcher.dart';
 import 'package:app/core/protocol/omc_host/omc_host_cc_transport.dart';
 import 'package:app/core/protocol/omc_host/omc_host_message.dart';
+import 'package:app/ui/editor_state.dart';
 import 'package:app/ui/layout_state.dart';
 import 'package:app/ui/midi_service.dart';
 import 'package:app/ui/midi_settings_state.dart';
 import 'package:app/ui/open_midi_screen.dart';
+import 'package:app/ui/widgets/dynamic_grid_renderer.dart';
 import 'package:app/ui/widgets/endless_encoder.dart';
 import 'package:app/ui/widgets/mcu_meter_bar.dart';
 import 'package:app/ui/widgets/mcu_mixer_surface.dart';
+import 'package:app/ui/widgets/omc_extended_pages.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -25,6 +28,7 @@ import '../support/simulated_omc_host.dart';
 void main() {
   late SimulatedOmcHost host;
   late MidiService midi;
+  late ProviderContainer container;
 
   Future<void> settle(WidgetTester tester, [int ms = 600]) async {
     for (var elapsed = 0; elapsed < ms; elapsed += 10) {
@@ -33,7 +37,11 @@ void main() {
   }
 
   /// Shows the phone-sized mixer connected to the simulated host.
-  Future<void> connect(WidgetTester tester, {bool header = false}) async {
+  Future<void> connect(
+    WidgetTester tester, {
+    bool header = false,
+    bool pages = false,
+  }) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(384, 832);
     addTearDown(tester.view.resetPhysicalSize);
@@ -41,7 +49,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     host = SimulatedOmcHost()..attach();
     midi = MidiService(useBackgroundWorker: false);
-    final container = ProviderContainer(
+    container = ProviderContainer(
       overrides: [midiServiceProvider.overrideWithValue(midi)],
     );
     addTearDown(() {
@@ -69,6 +77,8 @@ void main() {
           home: Scaffold(
             body: header
                 ? const MidiTransportGrid()
+                : pages
+                ? const PerformanceZone(isMobile: true)
                 : McuMixerSurface(
                     pageId: pageId,
                     isActive: true,
@@ -103,6 +113,67 @@ void main() {
     host.selectedTrack = track;
     host.send(host.bankState());
   }
+
+  testWidgets('Edit Mode keeps the mixer surface and sends nothing', (
+    tester,
+  ) async {
+    await connect(tester, pages: true);
+    final editor = container.read(editorModeProvider.notifier);
+    editor.toggle();
+    await settle(tester, 100);
+
+    expect(find.byType(McuMixerSurface), findsOneWidget);
+    expect(find.byType(DynamicGridRenderer), findsNothing);
+    expect(find.textContaining('fixed layout'), findsOneWidget);
+    expect(inStrip(2, find.text('Track 3')), findsOneWidget);
+
+    await tester.tap(inStrip(2, find.text('M')), warnIfMissed: false);
+    await tester.drag(strip(0), const Offset(0, -60), warnIfMissed: false);
+    await settle(tester, 200);
+    expect(host.seenEdges, isEmpty);
+    expect(midi.hasHeldMcuFader, isFalse);
+
+    editor.toggle();
+    await settle(tester, 100);
+    expect(find.textContaining('fixed layout'), findsNothing);
+    await tester.tap(inStrip(2, find.text('M')));
+    await settle(tester, 100);
+    expect(host.seenEdges.map((e) => e.on), [true, false]);
+    await disconnect(tester);
+  });
+
+  testWidgets('Edit Mode keeps the open mixer page', (tester) async {
+    await connect(tester, pages: true);
+    await tester.tap(find.text('EQ'));
+    await settle(tester);
+    final eqPage = find.byType(OmcChannelEqPage);
+    expect(eqPage, findsOneWidget);
+
+    container.read(editorModeProvider.notifier).toggle();
+    await settle(tester, 100);
+    expect(eqPage, findsOneWidget);
+    container.read(editorModeProvider.notifier).toggle();
+    await settle(tester, 100);
+    expect(eqPage, findsOneWidget);
+    await disconnect(tester);
+  });
+
+  testWidgets('entering Edit Mode releases a held button', (tester) async {
+    await connect(tester, pages: true);
+    final touch = await tester.startGesture(
+      tester.getCenter(inStrip(2, find.text('M'))),
+    );
+    await settle(tester, 100);
+    expect(host.seenEdges.map((e) => e.on), [true]);
+
+    container.read(editorModeProvider.notifier).toggle();
+    await settle(tester, 100);
+    expect(host.seenEdges.map((e) => e.on), [true, false]);
+    await touch.up();
+    await settle(tester, 100);
+    expect(host.seenEdges, hasLength(2));
+    await disconnect(tester);
+  });
 
   testWidgets('the fader meter lights up from host levels', (tester) async {
     await connect(tester);
@@ -208,6 +279,38 @@ void main() {
     await settle(tester, 400);
     expect(strip(0), findsOneWidget, reason: 'a passing selection is ignored');
 
+    select(6);
+    await settle(tester, 400);
+    expect(strip(4), findsOneWidget);
+    await disconnect(tester);
+  });
+
+  testWidgets('a lost connection leaves the last mixer dimmed and inactive', (
+    tester,
+  ) async {
+    await connect(tester);
+    final offline = find.byKey(const ValueKey('mcu_offline'));
+    expect(tester.widget<IgnorePointer>(offline).ignoring, isFalse);
+    expect(find.textContaining('Track 1'), findsWidgets);
+
+    midi.stopOmcSession();
+    await settle(tester, 100);
+    expect(find.textContaining('Track 1'), findsWidgets);
+    expect(tester.widget<IgnorePointer>(offline).ignoring, isTrue);
+    final dim = find.descendant(of: offline, matching: find.byType(Opacity));
+    expect(tester.widget<Opacity>(dim.first).opacity, lessThan(1));
+    await disconnect(tester);
+  });
+
+  testWidgets('the mixer has no follow lock and always follows', (
+    tester,
+  ) async {
+    await connect(tester);
+    host.followLocked = true;
+    host.send(host.bankState());
+    await settle(tester, 100);
+    expect(find.text('FOLLOW'), findsNothing);
+    expect(find.text('LOCKED'), findsNothing);
     select(6);
     await settle(tester, 400);
     expect(strip(4), findsOneWidget);

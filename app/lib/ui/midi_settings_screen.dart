@@ -13,6 +13,8 @@ import 'midi_settings_state.dart';
 import 'design_system.dart';
 import 'network_midi2_connection_state.dart';
 import 'side_panel_state.dart';
+import 'widgets/background_keep_alive_setting.dart';
+import 'widgets/daw_connection_card.dart';
 import 'widgets/network_midi2_connection_panel.dart';
 
 class MidiSettingsScreen extends ConsumerWidget {
@@ -46,7 +48,9 @@ class MidiSettingsScreen extends ConsumerWidget {
         effectiveProtocol == SurfaceProtocol.openHostProtocol &&
             (surface == McuSurfaceRoute.wired ||
                 surface == McuSurfaceRoute.network)
-        ? ref.watch(sharedMixerStateProvider).value?.session.status
+        ? ref.watch(
+            sharedMixerStateProvider.select((m) => m.value?.session.status),
+          )
         : null;
     final String? autoStatus;
     if (surface == McuSurfaceRoute.wiredAuto) {
@@ -361,11 +365,22 @@ class MidiSettingsScreen extends ConsumerWidget {
                 ),
             ],
           ),
+          if (effectiveProtocol == SurfaceProtocol.openHostProtocol) ...[
+            const SizedBox(height: 16),
+            _sectionHeader('DAW CONNECTION'),
+            const SizedBox(height: 8),
+            _sectionCard(children: const [DawConnectionCard()]),
+          ],
           if (Platform.isAndroid) ...[
             const SizedBox(height: 16),
             _sectionHeader('NETWORK MIDI 2.0'),
             const SizedBox(height: 8),
-            _sectionCard(children: const [NetworkMidi2ConnectionPanel()]),
+            _sectionCard(
+              children: const [
+                NetworkMidi2ConnectionPanel(),
+                NetworkMidi2BackgroundKeepAlive(),
+              ],
+            ),
           ],
           const SizedBox(height: 16),
           _sectionHeader('USB & PORT OPTIONS'),

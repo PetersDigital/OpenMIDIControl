@@ -9,7 +9,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/action_payload.dart';
-import '../../core/models/layout_models.dart';
 import '../../core/protocol/mcu/mcu_codec.dart';
 import '../../core/protocol/mcu/mcu_meter_state.dart';
 import '../../core/protocol/mixer/mixer_state.dart';
@@ -33,18 +32,6 @@ import 'endless_encoder.dart';
 import 'host_value_glide.dart';
 import 'mcu_meter_bar.dart';
 import 'omc_extended_pages.dart';
-
-/// Returns `true` when [page] represents an MCU 8-track + Master mixer page.
-bool isMcuMixerPage(LayoutPage page) {
-  var mcuFaders = 0;
-  for (final control in page.controls) {
-    if (control.payload case McuActionPayload(target: McuTarget.fader)) {
-      mcuFaders++;
-      if (mcuFaders >= 9) return true;
-    }
-  }
-  return false;
-}
 
 class _McuColors {
   static const controlBlue = Color(0xFF90CAF9);
@@ -113,7 +100,6 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
   bool _pendingSawHostSync = false;
   String? _followedTrackId;
   (int, String) _followedStrip = (-1, '');
-  bool _hostFollowLocked = false;
   bool _followPending = false;
 
   @override
@@ -167,8 +153,6 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
   void _handleHostMixerChange(MixerState next) {
     if (!mounted) return;
     final bank = next.bank;
-    final unlocked = _hostFollowLocked && !bank.followLocked;
-    _hostFollowLocked = bank.followLocked;
     final slot = bank.selectedSlot;
     final followedStrip = (
       slot,
@@ -177,9 +161,8 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
     final selectionChanged =
         bank.selectedTrackId.isNotEmpty &&
         bank.selectedTrackId != _followedTrackId;
-    if (selectionChanged || unlocked) _followPending = true;
+    if (selectionChanged) _followPending = true;
     if (selectionChanged ||
-        unlocked ||
         (_followPending && followedStrip != _followedStrip)) {
       _scheduleHostFollow();
     }
@@ -217,10 +200,6 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
     if (!mounted || !_followPending || !_isOmc) return;
     final midi = ref.read(midiServiceProvider);
     final bank = midi.sharedMixerState.bank;
-    if (bank.followLocked) {
-      _followPending = false;
-      return;
-    }
     if (_navState != _McuNavState.idle) {
       _scheduleHostFollow();
       return;
@@ -406,10 +385,6 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
   }
 
   void _toggleFollowLock() {
-    if (_isOmc) {
-      ref.read(midiServiceProvider).sendOmcActionCode(2);
-      return;
-    }
     setState(() => _followLocked = !_followLocked);
     if (!_followLocked) {
       _followDebounceTimer?.cancel();
@@ -469,9 +444,6 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
         ? ref.watch(sharedMixerStateProvider).value
         : null;
     final activeSubPage = isOmc ? _subPage : _DawSubPage.mix;
-    final followLocked = isOmc && sharedMixer != null
-        ? sharedMixer.bank.followLocked
-        : _followLocked;
 
     if (isOmc) {
       ref.listen(sharedMixerStateProvider, (_, next) {
@@ -489,7 +461,7 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
           children: [
             _McuBankBar(
               isCompact: isCompact,
-              followLocked: followLocked,
+              followLocked: _followLocked,
               enabled: widget.isActive && mcuRouteActive,
               isOmc: isOmc,
               subPage: activeSubPage,
@@ -531,55 +503,70 @@ class _McuMixerSurfaceState extends ConsumerState<McuMixerSurface> {
               onBankJumpStart: _onBankJumpStart,
             ),
             Expanded(
-              child: IndexedStack(
-                index: activeSubPage.index,
-                children: [
-                  Container(
-                    color: _McuColors.panBg,
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (var strip = start; strip < start + count; strip++)
-                          Expanded(
-                            child: _McuTrackStrip(
-                              key: ValueKey('mcu_strip_$strip'),
-                              strip: strip,
-                              isActive:
-                                  widget.isActive &&
-                                  activeSubPage == _DawSubPage.mix,
-                              freezeDisplay:
-                                  _navState == _McuNavState.manualBankPending,
-                              touchResetEpoch: _touchResetEpoch,
-                              onTouchChanged: _onFaderTouchChanged,
+              // A host mixer that is not live shows its last state, dimmed
+              // and untouchable, until the next session loads a fresh one.
+              child: IgnorePointer(
+                key: const ValueKey('mcu_offline'),
+                ignoring: isOmc && !mcuRouteActive,
+                child: Opacity(
+                  opacity: isOmc && !mcuRouteActive ? 0.4 : 1,
+                  child: IndexedStack(
+                    index: activeSubPage.index,
+                    children: [
+                      Container(
+                        color: _McuColors.panBg,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (
+                              var strip = start;
+                              strip < start + count;
+                              strip++
+                            )
+                              Expanded(
+                                child: _McuTrackStrip(
+                                  key: ValueKey('mcu_strip_$strip'),
+                                  strip: strip,
+                                  isActive:
+                                      widget.isActive &&
+                                      activeSubPage == _DawSubPage.mix,
+                                  freezeDisplay:
+                                      _navState ==
+                                      _McuNavState.manualBankPending,
+                                  touchResetEpoch: _touchResetEpoch,
+                                  onTouchChanged: _onFaderTouchChanged,
+                                ),
+                              ),
+                            Expanded(
+                              child: _McuMasterStrip(
+                                key: const ValueKey('mcu_strip_master'),
+                                isActive:
+                                    widget.isActive &&
+                                    activeSubPage == _DawSubPage.mix,
+                                touchResetEpoch: _touchResetEpoch,
+                                onTouchChanged: _onFaderTouchChanged,
+                              ),
                             ),
-                          ),
-                        Expanded(
-                          child: _McuMasterStrip(
-                            key: const ValueKey('mcu_strip_master'),
-                            isActive:
-                                widget.isActive &&
-                                activeSubPage == _DawSubPage.mix,
-                            touchResetEpoch: _touchResetEpoch,
-                            onTouchChanged: _onFaderTouchChanged,
-                          ),
+                          ],
                         ),
-                      ],
-                    ),
+                      ),
+                      OmcQuickControlsPage(
+                        isActive:
+                            widget.isActive &&
+                            activeSubPage == _DawSubPage.quickControls,
+                      ),
+                      OmcChannelEqPage(
+                        isActive:
+                            widget.isActive && activeSubPage == _DawSubPage.eq,
+                      ),
+                      OmcSendsPage(
+                        isActive:
+                            widget.isActive &&
+                            activeSubPage == _DawSubPage.sends,
+                      ),
+                    ],
                   ),
-                  OmcQuickControlsPage(
-                    isActive:
-                        widget.isActive &&
-                        activeSubPage == _DawSubPage.quickControls,
-                  ),
-                  OmcChannelEqPage(
-                    isActive:
-                        widget.isActive && activeSubPage == _DawSubPage.eq,
-                  ),
-                  OmcSendsPage(
-                    isActive:
-                        widget.isActive && activeSubPage == _DawSubPage.sends,
-                  ),
-                ],
+                ),
               ),
             ),
           ],
@@ -717,7 +704,9 @@ class _McuBankBar extends StatelessWidget {
               onPressStart: () => onBankJumpStart(TransportAction.bankRight),
             ),
           ),
-          if (isCompact)
+          // Cubase brings a newly selected track into the bank itself, so a
+          // host session has nothing to lock.
+          if (isCompact && !isOmc)
             SizedBox(
               width: 52,
               child: Semantics(

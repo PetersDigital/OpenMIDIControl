@@ -37,12 +37,14 @@ final class OmcHostSessionEstablished extends OmcHostSessionEvent {
     required this.capabilities,
     required this.adapterName,
     required this.hostVersion,
+    this.protocolVersion = OmcHostVersion.current,
   });
 
   final int sessionId;
   final OmcHostCapabilities capabilities;
   final String adapterName;
   final String hostVersion;
+  final OmcHostVersion protocolVersion;
 }
 
 final class OmcHostSessionIncompatible extends OmcHostSessionEvent {
@@ -113,6 +115,10 @@ final class OmcHostSession {
   OmcHostSessionLifecycle get lifecycle => _lifecycle;
   int get sessionId => _sessionId;
   OmcHostCapabilities? get capabilities => _capabilities;
+
+  /// Messages sent again because the host did not confirm them.
+  int get resends => _resends;
+  int _resends = 0;
   bool hasInflight(OmcHostLane lane) => _inflight.containsKey(lane);
 
   static bool isSequenceNewer(int candidate, int reference) {
@@ -337,6 +343,7 @@ final class OmcHostSession {
           capabilities: _capabilities!,
           adapterName: payload.adapterName,
           hostVersion: payload.hostVersion,
+          protocolVersion: OmcHostVersion(payload.hostMajor, payload.hostMinor),
         ),
       );
       return (events: events, replyEnvelopeBytes: null);
@@ -516,6 +523,7 @@ final class OmcHostSession {
     int nowMs, {
     int group = 0,
   }) {
+    _resends++;
     pending.attempts++;
     pending.sentAtMs = nowMs;
     final reEncoded = OmcHostCcFraming.encodeEnvelopeFrames(

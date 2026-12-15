@@ -45,6 +45,7 @@ import '../core/router/nodes/ui_state_sink_node.dart';
 import '../core/transport/midi_port_backend.dart';
 import '../core/transport/network_midi2/network_midi2_port.dart';
 import '../core/transport/network_midi2/network_midi2_route.dart';
+import '../core/transport/network_midi2/network_midi2_session.dart';
 import 'midi_settings_state.dart'
     show manualPortSelectionProvider, usbModeProvider, UsbMode;
 
@@ -274,6 +275,7 @@ class MidiService {
   void decideNetworkMidiInvitation(bool approve) =>
       _networkRoute.decide(approve);
   void probeNetworkMidi() => _networkRoute.probe();
+  Future<NetworkMidi2Stats?> readNetworkStats() => _networkRoute.readStats();
   void suspendNetworkMidi() => _networkRoute.suspend();
 
   Future<void> setRouteBindings(MidiRouteBindings bindings) async {
@@ -1583,6 +1585,16 @@ class MidiService {
       SurfaceTransportButtonAction(action: target.action!, pressed: pressed),
     _ => null,
   };
+
+  /// Reloads the OMC-HP mixer on request. Returns `false` without a route.
+  bool resyncOmc() {
+    if (_omcProtocol == null) return false;
+    final started = _omcCoordinator.resync(
+      nowMs: _stopwatch.elapsedMilliseconds,
+    );
+    _flushOmcOutputs();
+    return started;
+  }
 
   /// Requests a scoped OMC-HP domain snapshot (e.g. QC, EQ, or Sends).
   void requestOmcDomainSnapshot(int scopeFlags) {

@@ -64,6 +64,28 @@ final class OmcHostCapabilities {
 
   bool supports(int flag) => (mask & flag) != 0;
 
+  static const Map<int, String> _names = <int, String>{
+    OmcHostCapability.meter: 'Meters',
+    OmcHostCapability.clip: 'Clip',
+    OmcHostCapability.monitor: 'Monitor',
+    OmcHostCapability.listen: 'Listen',
+    OmcHostCapability.quickControls: 'Quick Controls',
+    OmcHostCapability.eq: 'EQ',
+    OmcHostCapability.sends: 'Sends',
+    OmcHostCapability.editorOpen: 'Channel editor',
+    OmcHostCapability.instrumentOpen: 'Instrument editor',
+    OmcHostCapability.trackColors: 'Track colors',
+    OmcHostCapability.timeDisplay: 'Time display',
+    OmcHostCapability.followLock: 'Follow Lock',
+    OmcHostCapability.automationWriteGuard: 'Automation guard',
+  };
+
+  /// Display names of every supported feature.
+  List<String> get names => [
+    for (final MapEntry(:key, :value) in _names.entries)
+      if (supports(key)) value,
+  ];
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||

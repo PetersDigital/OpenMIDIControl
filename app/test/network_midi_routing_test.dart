@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-Commercial
 
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:app/core/models/action_payload.dart';
@@ -209,6 +210,22 @@ void main() {
     },
   );
 
+  test('a local port in use gives way to a free one', () async {
+    final taken = await RawDatagramSocket.bind(
+      '127.0.0.1',
+      0,
+      reuseAddress: false,
+    );
+    addTearDown(taken.close);
+
+    final localPort = await service.openNetworkMidi(
+      _config(bindPort: taken.port),
+    );
+
+    expect(localPort, isNotNull);
+    expect(localPort, isNot(taken.port));
+  });
+
   test(
     'network and USB isolate overlapping input and output MIDI addresses',
     () async {
@@ -366,6 +383,15 @@ void main() {
       });
     }
   }
+
+  test('network counters are read on request', () async {
+    expect(await service.readNetworkStats(), isNull);
+    final port = (await service.openNetworkMidi(_config()))!;
+    await _connect(service, port);
+    final stats = await service.readNetworkStats();
+    expect(stats?.droppedOld, 0);
+    expect(stats?.mergedMoves, 0);
+  });
 
   test('header release stays on its original Generic route', () async {
     const note = NotePayload(channel: 0, note: 94);

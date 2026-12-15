@@ -5,6 +5,7 @@ import 'package:app/core/models/action_payload.dart';
 import 'package:app/core/models/midi_event.dart';
 import 'package:app/core/protocol/mixer/mixer_state.dart';
 import 'package:app/core/protocol/mixer/surface_action_dispatcher.dart';
+import 'package:app/core/protocol/omc_host/omc_host_capabilities.dart';
 import 'package:app/core/protocol/omc_host/omc_host_cc_transport.dart';
 import 'package:app/core/protocol/omc_host/omc_host_coordinator.dart';
 import 'package:app/core/protocol/omc_host/omc_host_message.dart';
@@ -37,6 +38,27 @@ List<OmcHostEnvelope> _decodeOutboundEnvelopes(List<MidiEvent> events) {
   }
   return out;
 }
+
+void _welcome(
+  OmcHostCoordinator coordinator, {
+  required int sessionId,
+  int major = 1,
+  required int nowMs,
+}) => coordinator.handleInboundEnvelope(
+  OmcHostEnvelope(
+    sessionId: 0,
+    sequence: 1,
+    payload: OmcWelcomePayload(
+      hostMajor: major,
+      hostMinor: 0,
+      assignedSessionId: sessionId,
+      capabilities: 0x1FFF,
+      adapterName: 'Test DAW',
+      hostVersion: '1.2.3',
+    ),
+  ),
+  nowMs: nowMs,
+);
 
 void _sendFullSnapshot(
   OmcHostCoordinator coordinator, {
@@ -523,6 +545,184 @@ void main() {
       (expiredOut.first.payload as OmcGestureEndPayload).cancelled,
       isTrue,
     );
+  });
+
+  OmcHostCoordinator connected({int sessionId = 7}) {
+    final coordinator = OmcHostCoordinator();
+    coordinator.onRouteEstablished(
+      sourceId: 'net:1',
+      routeGeneration: 1,
+      nowMs: 0,
+    );
+    _welcome(coordinator, sessionId: sessionId, nowMs: 10);
+    _sendFullSnapshot(
+      coordinator,
+      sessionId: sessionId,
+      revision: 1,
+      nowMs: 260,
+    );
+    coordinator.takeOutboundEvents();
+    expect(coordinator.status, MixerSessionStatus.ready);
+    return coordinator;
+  }
+
+  List<OmcHostEnvelope> outbound(OmcHostCoordinator coordinator) =>
+      _decodeOutboundEnvelopes(coordinator.takeOutboundEvents());
+
+  group('manual resync', () {
+    test('reloads the mixer while the surface stays usable', () {
+      final coordinator = connected();
+      expect(coordinator.resync(nowMs: 1000), isTrue);
+      final request =
+          outbound(coordinator).single.payload as OmcSnapshotRequestPayload;
+      expect(request.reason, OmcHostSyncReason.manual);
+      expect(request.scopeFlags & OmcHostSnapshotScope.mixer, isNonZero);
+      expect(coordinator.isSurfaceLive, isTrue);
+    });
+
+    test('calls the host again after an incompatible answer', () {
+      final coordinator = connected();
+      _welcome(coordinator, sessionId: 8, major: 9, nowMs: 1000);
+      expect(coordinator.status, MixerSessionStatus.incompatible);
+
+      expect(coordinator.resync(nowMs: 2000), isTrue);
+      expect(outbound(coordinator).single.type, OmcHostMessageType.hello);
+      _welcome(coordinator, sessionId: 9, nowMs: 2010);
+      expect(coordinator.status, MixerSessionStatus.synchronizing);
+    });
+
+    test('does nothing without a route', () {
+      final coordinator = OmcHostCoordinator()..enableWaitingForRoute(nowMs: 0);
+      expect(coordinator.resync(nowMs: 10), isFalse);
+      expect(coordinator.takeOutboundEvents(), isEmpty);
+    });
+  });
+
+  test('a host that restarts silently is picked up without user action', () {
+    final coordinator = connected();
+    var now = 260;
+    while (coordinator.status != MixerSessionStatus.negotiating) {
+      now += 100;
+      expect(now, lessThan(12000));
+      coordinator.poll(now);
+    }
+    expect(
+      outbound(coordinator).map((e) => e.type),
+      contains(OmcHostMessageType.hello),
+    );
+    _welcome(coordinator, sessionId: 8, nowMs: now);
+    _sendFullSnapshot(coordinator, sessionId: 8, revision: 1, nowMs: now + 200);
+    expect(coordinator.status, MixerSessionStatus.ready);
+    expect(coordinator.diagnostics.sessions, 2);
+    expect(coordinator.diagnostics.recoveries, 1);
+    expect(coordinator.diagnostics.lastProblem, contains('heartbeat'));
+  });
+
+  group('a lost connection', () {
+    test('keeps the last mixer on show until a new one loads', () {
+      final coordinator = connected();
+      final before = coordinator.mixerState.stripAt(0);
+      expect(before.present, isTrue);
+      coordinator.onTransportLost(nowMs: 1000);
+      expect(coordinator.status, MixerSessionStatus.waitingForRoute);
+      expect(coordinator.isSurfaceLive, isFalse);
+      expect(coordinator.mixerState.stripAt(0).present, isTrue);
+      expect(coordinator.mixerState.stripAt(0).title, before.title);
+    });
+
+    test('turning the protocol off still clears the mixer', () {
+      final coordinator = connected();
+      coordinator.disable(nowMs: 1000);
+      expect(coordinator.mixerState.stripAt(0).present, isFalse);
+    });
+  });
+
+  group('diagnostics', () {
+    test('describe the negotiated session and the last snapshot', () {
+      final coordinator = connected();
+      final diagnostics = coordinator.diagnostics;
+      expect(diagnostics.sessions, 1);
+      expect(diagnostics.protocolVersion, const OmcHostVersion(1, 0));
+      expect(diagnostics.snapshots, 1);
+      expect(diagnostics.lastSnapshotMs, 250);
+      expect(coordinator.lastHostRxMs, 260);
+      expect(
+        const OmcHostCapabilities(
+          mask: OmcHostCapability.meter | OmcHostCapability.sends,
+        ).names,
+        ['Meters', 'Sends'],
+      );
+    });
+
+    test('measure a snapshot the host sends by itself from its start', () {
+      final coordinator = connected();
+      coordinator.handleInboundEnvelope(
+        const OmcHostEnvelope(
+          sessionId: 7,
+          sequence: 90,
+          payload: OmcSnapshotBeginPayload(
+            revision: 2,
+            stripCount: 0,
+            scopeFlags: OmcHostSnapshotScope.transport,
+          ),
+        ),
+        nowMs: 5000,
+      );
+      coordinator.handleInboundEnvelope(
+        const OmcHostEnvelope(
+          sessionId: 7,
+          sequence: 91,
+          payload: OmcSnapshotEndPayload(revision: 2, itemCount: 0),
+        ),
+        nowMs: 5080,
+      );
+      expect(coordinator.diagnostics.lastSnapshotMs, 80);
+    });
+
+    test('count damaged frames, resends, and stale messages', () {
+      final coordinator = connected();
+      coordinator.handleLaneEvent(
+        OmcHostLaneLinkFeedback(
+          OmcHostCcFraming.buildCcUmp(
+            OmcHostCcConstants.metadataChannel,
+            OmcHostCcConstants.frameNackCc,
+            3,
+          ),
+        ),
+        nowMs: 300,
+      );
+      // An ordinary confirmation is not a failure.
+      coordinator.handleLaneEvent(
+        OmcHostLaneLinkFeedback(
+          OmcHostCcFraming.buildCcUmp(
+            OmcHostCcConstants.metadataChannel,
+            OmcHostCcConstants.frameAckCc,
+            4,
+          ),
+        ),
+        nowMs: 301,
+      );
+      coordinator.resync(nowMs: 310);
+      coordinator.handleLaneEvent(
+        const OmcHostLaneFrameNacked(
+          0,
+          channel: OmcHostCcConstants.metadataChannel,
+        ),
+        nowMs: 320,
+      );
+      coordinator.handleInboundEnvelope(
+        const OmcHostEnvelope(
+          sessionId: 6,
+          sequence: 1,
+          payload: OmcPongPayload(nonce: 1, uptimeMs: 1),
+        ),
+        nowMs: 330,
+      );
+      expect(coordinator.diagnostics.damagedReceived, 1);
+      expect(coordinator.diagnostics.damagedSent, 1);
+      expect(coordinator.session.resends, 1);
+      expect(coordinator.diagnostics.staleDropped, 1);
+    });
   });
 
   test('OmcHostLaneFrameNacked triggers immediate retry before backoff', () {
