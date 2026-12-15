@@ -1585,11 +1585,14 @@ function handleInboundEnvelope(state, channel, envelope) {
         var heldEntry = state.heldTouches[endKey];
         delete state.heldTouches[endKey];
         state.remoteWriteGuardUntilMs[endKey] = nowMs() + 250;
-        // The app sends a fader's last position as a pitch bend, in order with the next drag.
-        // The release comes on the confirmed lane, up to 1.5 s behind the pitch bends during
+        // The app sends the last position of a fader or slider as a live value, in order with
+        // the next drag. The release comes on the confirmed lane, up to 1.5 s behind them during
         // playback, so its final value would undo a drag that already followed it.
-        var isFader = payload.domain === DOMAIN.MIXER && payload.paramIndex === 0;
-        if (heldEntry && !heldEntry.suspended && !payload.cancelled && !isFader) {
+        var endDef = extParamDefsByKey[extParamKey(payload.domain, payload.slot, payload.paramIndex)];
+        var sentLive = payload.domain === DOMAIN.MIXER
+            ? payload.paramIndex === 0
+            : !(endDef && endDef.isToggle);
+        if (heldEntry && !heldEntry.suspended && !payload.cancelled && !sentLive) {
             var verifiedId = readTargetId(payload.domain, payload.slot, state.mapping);
             if (verifiedId === heldEntry.targetId) {
                 applyContinuousWrite(

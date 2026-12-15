@@ -676,9 +676,9 @@ final class OmcHostCoordinator {
   }) {
     if (!hasRoute || session.sessionId == 0) return false;
     final currentTrackId = _targetIdForContext(lease.domain, lease.slot);
-    // Fader positions travel as live values and reach the host in order. The release
-    // travels the confirmed lane, which lags up to 1.5 s in Cubase playback, so the last
-    // position goes live too instead of arriving with the release after the next drag.
+    // Fader and slider positions travel as live values and reach the host in order. The
+    // release travels the confirmed lane, which lags up to 1.5 s in Cubase playback, so the
+    // last position goes live too instead of arriving with the release after the next drag.
     final ownsTarget =
         identical(
           dispatcher.leaseFor(lease.domain, lease.slot, lease.paramIndex),
@@ -690,17 +690,25 @@ final class OmcHostCoordinator {
           currentTrackId: currentTrackId,
           requester: lease.owner,
         );
-    if (!cancelled &&
-        ownsTarget &&
-        lease.domain == OmcHostDomain.mixer &&
-        lease.paramIndex == 0) {
+    final lastPosition = switch (lease.domain) {
+      OmcHostDomain.mixer when lease.paramIndex == 0 => SurfaceVolumeAction(
+        strip: lease.slot,
+        value14: finalValue14,
+        isFinal: true,
+      ),
+      OmcHostDomain.mixer => null,
+      _ => SurfaceParameterAction(
+        domain: lease.domain,
+        slot: lease.slot,
+        paramIndex: lease.paramIndex,
+        value14: finalValue14,
+        isFinal: true,
+      ),
+    };
+    if (!cancelled && ownsTarget && lastPosition != null) {
       final lastMove = dispatcher.dispatch(
         protocol: SurfaceProtocol.openHostProtocol,
-        action: SurfaceVolumeAction(
-          strip: lease.slot,
-          value14: finalValue14,
-          isFinal: true,
-        ),
+        action: lastPosition,
         nowMs: nowMs,
         group: _group,
         currentRouteGeneration: _routeGeneration,

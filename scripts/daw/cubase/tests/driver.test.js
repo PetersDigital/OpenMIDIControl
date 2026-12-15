@@ -1164,6 +1164,24 @@ function drainEnvelopes(mock) {
       assert(Math.abs(volume - 0.3) < 0.001, `the fader went back to ${volume}`);
     },
 
+    'a slider release that arrives after the next drag does not undo it'() {
+      const s = startSession();
+      const targetId = s.mock.selectedChannel.getUniqueIDString();
+      const key = { domain: 1, slot: 0, paramIndex: 2 };
+      const move = (norm) => {
+        const v = Math.round(norm * 16383);
+        s.mock.midiInHandlers['cc:10:18'].setProcessValue(s.device, (v >> 7) / 127);
+        s.mock.midiInHandlers['cc:10:50'].setProcessValue(s.device, (v & 0x7F) / 127);
+      };
+      s.send(Omc.MSG.GESTURE_BEGIN, { ...key, targetId });
+      move(0.5);
+      // The next drag's live values reached Cubase before this release did.
+      move(0.3);
+      s.send(Omc.MSG.GESTURE_END, { ...key, finalValue14: Math.round(0.5 * 16383), cancelled: false });
+      const qc = s.mock.trackQcs[2].process();
+      assert(Math.abs(qc - 0.3) < 0.001, `the Quick Control went back to ${qc}`);
+    },
+
     'automation that moved a held control is delivered after release'() {
       const s = startSession();
       const targetId = s.mock.bankChannels[0].getUniqueIDString();

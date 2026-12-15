@@ -621,7 +621,8 @@ void main() {
         );
         expect(coordinator.mixerState.quickControls()[2].value14, 8192);
 
-        // Once the released value has settled, a later delta updates it again.
+        // A released value stays until the host reports it, or for at most 4 s for
+        // text, which trails the release during Cubase playback.
         expect(
           coordinator.endGesture(lease: lease!, finalValue14: 11000, nowMs: 12),
           isTrue,
@@ -641,7 +642,7 @@ void main() {
               units: '%',
             ),
           ),
-          nowMs: 413,
+          nowMs: 4013,
         );
         expect(coordinator.mixerState.quickControls()[2].value14, 11500);
         expect(coordinator.mixerState.quickControls()[2].display, '70%');
@@ -663,7 +664,7 @@ void main() {
               units: '%',
             ),
           ),
-          nowMs: 414,
+          nowMs: 4014,
         );
         expect(coordinator.mixerState.quickControls()[2].label, 'Saturation');
         expect(coordinator.mixerState.quickControls()[2].value14, 12000);

@@ -39,6 +39,7 @@ The format is based on **Keep a Changelog**, and this project adheres to **Seman
 - After a release, the app keeps a fader where the finger left it until Cubase reports that position, so dB text updates sent during the drag cannot move it back.
 - A touch reaches Cubase at once, without waiting for Cubase to confirm the previous release.
 - Clip lights in the app go out after Reset Meters in Cubase, and after a script reload for lights Cubase had already cleared.
+- Quick Control, EQ and Send sliders no longer jump back after quick successive touches during playback, the same fix as for faders.
 
 [Full Changelog](https://github.com/PetersDigital/OpenMIDIControl/compare/v0.6.1...HEAD)
 

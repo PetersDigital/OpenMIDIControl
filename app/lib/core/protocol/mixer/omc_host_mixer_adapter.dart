@@ -40,7 +40,7 @@ final class OmcHostMixerAdapter {
   /// Display text trails further: up to 2 s during Cubase playback.
   static const int _textReleaseHoldMs = 4000;
 
-  /// Released faders and pans waiting for the host to report their position,
+  /// Released faders, pans and sliders waiting for the host to report their position,
   /// on the live path and the text path. Values sent before the host applied
   /// the release arrive in the meantime, and would move the control back.
   final Map<MixerParameterKey, _ReleaseHold> _liveHolds =
@@ -55,7 +55,7 @@ final class OmcHostMixerAdapter {
   void _noteMoved(OmcHostDomain domain, int slot, int param, int nowMs) =>
       _movedAtMs[_key(domain, slot, param)] = nowMs;
 
-  /// Holds host values for a fader or pan the finger has just released.
+  /// Holds host values for a fader, pan or slider the finger has just released.
   void noteLocalRelease(
     OmcHostDomain domain,
     int slot,
@@ -63,7 +63,11 @@ final class OmcHostMixerAdapter {
     int value14, {
     required int nowMs,
   }) {
-    if (domain != OmcHostDomain.mixer || paramIndex > 1) return;
+    if (domain == OmcHostDomain.mixer
+        ? paramIndex > 1
+        : _isSwitch(domain, paramIndex)) {
+      return;
+    }
     final key = _key(domain, slot, paramIndex);
     _liveHolds[key] = _ReleaseHold(value14, nowMs);
     _textHolds[key] = _ReleaseHold(value14, nowMs);
@@ -104,12 +108,19 @@ final class OmcHostMixerAdapter {
       _liveHolds.remove(key);
       final waiting = hold.waiting;
       if (waiting == null) continue;
-      applyRouterFeedback(
-        key.paramIndex == 0
-            ? OmcHostFaderFeedback(strip: key.slot, value14: waiting)
-            : OmcHostPanFeedback(strip: key.slot, value14: waiting),
-        nowMs: nowMs,
-      );
+      applyRouterFeedback(switch (key) {
+        (domain: OmcHostDomain.mixer, :final slot, paramIndex: 0) =>
+          OmcHostFaderFeedback(strip: slot, value14: waiting),
+        (domain: OmcHostDomain.mixer, :final slot, paramIndex: _) =>
+          OmcHostPanFeedback(strip: slot, value14: waiting),
+        (:final domain, :final slot, :final paramIndex) =>
+          OmcHostParameterFeedback(
+            domain: domain,
+            slot: slot,
+            paramIndex: paramIndex,
+            value14: waiting,
+          ),
+      }, nowMs: nowMs);
       moved = true;
     }
     return moved;
@@ -149,9 +160,9 @@ final class OmcHostMixerAdapter {
     int value14, {
     int nowMs = 0,
   }) {
+    _liveHolds.remove(_key(domain, slot, paramIndex));
+    _textHolds.remove(_key(domain, slot, paramIndex));
     if (domain == OmcHostDomain.mixer) {
-      _liveHolds.remove(_key(domain, slot, paramIndex));
-      _textHolds.remove(_key(domain, slot, paramIndex));
       return applyRouterFeedback(
         paramIndex == 0
             ? OmcHostFaderFeedback(strip: slot, value14: value14)
@@ -183,6 +194,13 @@ final class OmcHostMixerAdapter {
     );
     final keepValue =
         textOnly ||
+        _heldBack(
+          _textHolds,
+          _key(payload.domain, payload.slot, payload.paramIndex),
+          payload.value14,
+          nowMs,
+          _textReleaseHoldMs,
+        ) ||
         _keepsLiveValue(
           payload.domain,
           payload.slot,
@@ -579,6 +597,15 @@ final class OmcHostMixerAdapter {
         // Until its page is loaded there is no label or range to show it with.
         final existing = _state.parameters[_key(domain, slot, paramIndex)];
         if (existing == null) return _state;
+        if (_heldBack(
+          _liveHolds,
+          _key(domain, slot, paramIndex),
+          value14,
+          nowMs,
+          _liveReleaseHoldMs,
+        )) {
+          return _state;
+        }
         _noteMoved(domain, slot, paramIndex, nowMs);
         final clamped = value14.clamp(0, 16383);
         _state = _state
@@ -689,6 +716,13 @@ final class OmcHostMixerAdapter {
       final availability = _mapAvailability(delta.availability);
       final value14 =
           textOnly ||
+              _heldBack(
+                _textHolds,
+                _key(domain, slotIdx, delta.fieldOrParam),
+                delta.value14,
+                nowMs,
+                _textReleaseHoldMs,
+              ) ||
               _keepsLiveValue(domain, slotIdx, delta.fieldOrParam, nowMs)
           ? existing.value14
           : delta.value14;

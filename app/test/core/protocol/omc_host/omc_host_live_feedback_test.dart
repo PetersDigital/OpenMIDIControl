@@ -766,6 +766,92 @@ void main() {
       fader(host, 3000, 500);
       expect(host.first.volume.value14, 3000);
     });
+
+    /// Drags the first Quick Control and lets go at 11500 at 120 ms.
+    _Host releasedQuickControl() {
+      final host = _Host()..mixerSnapshot(1);
+      host.quickControlSnapshot(2);
+      final lease = host.touch(OmcHostDomain.quickControl)!;
+      host.coordinator.endGesture(
+        lease: lease,
+        finalValue14: 11500,
+        nowMs: 120,
+      );
+      expect(host.cutoff.value14, 11500);
+      return host;
+    }
+
+    void quickControl(_Host host, int value14, int nowMs) =>
+        host.coordinator.handleRouterFeedback(
+          OmcHostParameterFeedback(
+            domain: OmcHostDomain.quickControl,
+            slot: 0,
+            paramIndex: 0,
+            value14: value14,
+          ),
+          nowMs: nowMs,
+        );
+
+    test('a slider release sends its position as a live value first', () {
+      final host = _Host()..mixerSnapshot(1);
+      host.quickControlSnapshot(2);
+      final lease = host.touch(OmcHostDomain.quickControl)!;
+      host.takeEnvelopes();
+      host.coordinator.endGesture(
+        lease: lease,
+        finalValue14: 11500,
+        nowMs: 120,
+      );
+      final words = host.coordinator
+          .takeOutboundEvents()
+          .map((e) => MidiEvent(e.ump, 0))
+          .toList();
+      int at(int cc) => words.indexWhere(
+        (e) =>
+            e.channel == OmcHostCcConstants.quickControlChannel &&
+            e.data1 == cc,
+      );
+      final msb = at(16);
+      final lsb = at(48);
+      expect([msb, lsb], everyElement(isNot(-1)));
+      expect((words[msb].data2 << 7) | words[lsb].data2, 11500);
+      final release = words.indexWhere(
+        (e) => e.channel == OmcHostCcConstants.controlChannel,
+      );
+      expect(release, greaterThan(lsb));
+    });
+
+    test('a slider value sent before the release does not move it back', () {
+      final host = releasedQuickControl();
+      quickControl(host, 11300, 560);
+      expect(host.cutoff.value14, 11500);
+      host.push(
+        const OmcDeltaPayload(
+          revision: 3,
+          kind: OmcHostDeltaKind.parameter,
+          slot: 0x10,
+          fieldOrParam: 0,
+          availability: OmcHostValueAvailability.available,
+          value14: 9000,
+          text: '1.2 kHz',
+          units: '',
+        ),
+        nowMs: 700,
+      );
+      expect((host.cutoff.value14, host.cutoff.display), (11500, '1.2 kHz'));
+      quickControl(host, 11500, 900);
+      quickControl(host, 12000, 1000);
+      expect(host.cutoff.value14, 12000);
+    });
+
+    test('a slider the host keeps elsewhere is followed after a while', () {
+      final host = releasedQuickControl();
+      quickControl(host, 11200, 500);
+      host.coordinator.poll(1000);
+      expect(host.cutoff.value14, 11500);
+      host.coordinator.poll(2200);
+      expect(host.cutoff.value14, 11200);
+    });
   });
 
   group('snapshot commit', () {
