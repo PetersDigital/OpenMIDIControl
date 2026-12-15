@@ -40,6 +40,8 @@ The format is based on **Keep a Changelog**, and this project adheres to **Seman
 - A touch reaches Cubase at once, without waiting for Cubase to confirm the previous release.
 - Clip lights in the app go out after Reset Meters in Cubase, and after a script reload for lights Cubase had already cleared.
 - Quick Control, EQ and Send sliders no longer jump back after quick successive touches during playback, the same fix as for faders.
+- Tapping a fader's level readout clears Cubase's clip lights. The script bound commands named `Reset Meters` and `Reset Peaks`, which Cubase does not have, and checked them without the mapping Cubase requires. It now uses `Mixer / Meters: Reset`. The tap also works for as long as the clip light is on, not only in the 2.5 s it shows `CLIP`.
+- `CLIP` in a fader's readout follows the live level: it shows on a new clip or while the level is at or above 0 dBFS, and goes as soon as the level drops, instead of staying 2.5 s. The red clip line stays until it is reset.
 
 [Full Changelog](https://github.com/PetersDigital/OpenMIDIControl/compare/v0.6.1...HEAD)
 

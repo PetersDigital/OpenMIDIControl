@@ -927,6 +927,11 @@ class _McuTrackStrip extends ConsumerStatefulWidget {
   ConsumerState<_McuTrackStrip> createState() => _McuTrackStripState();
 }
 
+/// The lowest OMC-HP meter level that is clipping. Cubase's meter runs above
+/// 0 dBFS: in Cubase 16 tracks clipped from 0.677 of its range and stayed clean
+/// at 0.673, while clipping tracks reached 1.0.
+const int _omcClipLevel7 = 87;
+
 class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
   final ValueNotifier<int?> _liveFaderRaw = ValueNotifier<int?>(null);
   final ValueNotifier<bool> _faderTouched = ValueNotifier<bool>(false);
@@ -938,7 +943,6 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
   bool _cachedRecLit = false;
   bool _cachedMuteLit = false;
   bool _cachedSoloLit = false;
-  Timer? _peakTimer;
   Timer? _meterIdleTimer;
 
   @override
@@ -946,15 +950,29 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.isActive && !widget.isActive) {
       _meterIdleTimer?.cancel();
-      _peakTimer?.cancel();
       _liveMeterLevel.value = 0;
       _peakAlert.value = false;
     }
   }
 
+  /// Shows the live meter level, and CLIP while the host reports clipping now: a
+  /// new clip, or a level at or above 0 dBFS. The clip light on the meter
+  /// stays until it is reset; CLIP goes as soon as the level drops or stops.
+  void _showLiveMeter(int level, {required bool clipping}) {
+    _liveMeterLevel.value = level;
+    _peakAlert.value = clipping;
+    _meterIdleTimer?.cancel();
+    if (level > 0 || clipping) {
+      _meterIdleTimer = Timer(const Duration(milliseconds: 350), () {
+        if (!mounted) return;
+        _liveMeterLevel.value = 0;
+        _peakAlert.value = false;
+      });
+    }
+  }
+
   @override
   void dispose() {
-    _peakTimer?.cancel();
     _meterIdleTimer?.cancel();
     _liveFaderRaw.dispose();
     _faderTouched.dispose();
@@ -1060,7 +1078,6 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
     final mcuRouteActive = ref.watch(mcuRouteActiveProvider).value ?? false;
     ref.listen(mcuRouteActiveProvider, (_, next) {
       if (next.value == false) {
-        _peakTimer?.cancel();
         _meterIdleTimer?.cancel();
         _peakAlert.value = false;
         _liveMeterLevel.value = 0;
@@ -1070,50 +1087,35 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
       }
     });
     if (isOmc) {
-      ref.listen(sharedMixerStripProvider(strip), (_, next) {
+      ref.listen(sharedMixerStripProvider(strip), (previous, next) {
         if (!widget.isActive) return;
         final sharedMeter = next.value?.meter;
         if (sharedMeter == null || !sharedMeter.isAvailable) return;
+        final previousMeter = previous?.value?.meter;
+        // Other strip changes keep the meter as it was.
+        if (identical(previousMeter, sharedMeter)) return;
         final level = (sharedMeter.level * McuMeterState.maxLevel)
             .round()
             .clamp(0, McuMeterState.maxLevel);
-        _liveMeterLevel.value = level;
-        _meterIdleTimer?.cancel();
-        if (level > 0) {
-          _meterIdleTimer = Timer(const Duration(milliseconds: 350), () {
-            if (mounted) _liveMeterLevel.value = 0;
-          });
-        }
-        if (sharedMeter.overload || level >= McuMeterState.maxLevel) {
-          _peakTimer?.cancel();
-          _peakAlert.value = true;
-          _peakTimer = Timer(const Duration(milliseconds: 2500), () {
-            if (mounted) _peakAlert.value = false;
-          });
-        }
+        _showLiveMeter(
+          level,
+          clipping:
+              (sharedMeter.overload && !(previousMeter?.overload ?? false)) ||
+              sharedMeter.levelCode >= _omcClipLevel7,
+        );
       });
     } else {
-      ref.listen(mcuMeterProvider(strip), (_, next) {
+      ref.listen(mcuMeterProvider(strip), (previous, next) {
         if (!widget.isActive) return;
         final meter = next.value;
-        final level = meter?.level ?? 0;
-        _liveMeterLevel.value = level;
-        _meterIdleTimer?.cancel();
-        if (level > 0) {
-          _meterIdleTimer = Timer(const Duration(milliseconds: 350), () {
-            if (mounted) _liveMeterLevel.value = 0;
-          });
-        }
-        if (meter != null &&
-            (meter.overload ||
-                meter.aboveRange ||
-                meter.level >= McuMeterState.maxLevel)) {
-          _peakTimer?.cancel();
-          _peakAlert.value = true;
-          _peakTimer = Timer(const Duration(milliseconds: 2500), () {
-            if (mounted) _peakAlert.value = false;
-          });
-        }
+        _showLiveMeter(
+          meter?.level ?? 0,
+          clipping:
+              meter != null &&
+              ((meter.overload && !(previous?.value?.overload ?? false)) ||
+                  meter.aboveRange ||
+                  meter.level >= McuMeterState.maxLevel),
+        );
       });
     }
 
@@ -1348,6 +1350,7 @@ class _McuTrackStripState extends ConsumerState<_McuTrackStrip> {
                     sharedStrip.volume.display.isNotEmpty
                 ? sharedStrip.volume.display
                 : null,
+            clipLit: sharedStrip?.meter.overload ?? false,
             onClipResetTap: isOmc && mcuRouteActive
                 ? () => ref.read(midiServiceProvider).sendOmcActionCode(1)
                 : null,
@@ -1664,6 +1667,7 @@ class _McuDbReadout extends StatelessWidget {
     this.meterLevelListenable,
     this.peakAlertListenable,
     this.exactDisplayText,
+    this.clipLit = false,
     this.onClipResetTap,
   });
 
@@ -1672,6 +1676,9 @@ class _McuDbReadout extends StatelessWidget {
   final ValueListenable<int>? meterLevelListenable;
   final ValueListenable<bool>? peakAlertListenable;
   final String? exactDisplayText;
+
+  /// Whether the host's clip light is on. It stays on after CLIP has gone.
+  final bool clipLit;
   final VoidCallback? onClipResetTap;
 
   @override
@@ -1684,7 +1691,14 @@ class _McuDbReadout extends StatelessWidget {
     ]);
     return RepaintBoundary(
       child: GestureDetector(
-        onTap: (peakAlertListenable?.value ?? false) ? onClipResetTap : null,
+        // Decided at the tap: the strip is not rebuilt when CLIP goes.
+        onTap: onClipResetTap == null
+            ? null
+            : () {
+                if (clipLit || (peakAlertListenable?.value ?? false)) {
+                  onClipResetTap!();
+                }
+              },
         behavior: HitTestBehavior.opaque,
         child: Container(
           height: 36,

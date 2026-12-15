@@ -107,7 +107,7 @@ function createMockMidiremote() {
           }
         }
         for (const cb of commandBindings) {
-          if (cb.surface === sv && v >= 0.5 && cb.canPerform()) {
+          if (cb.surface === sv && v >= 0.5 && cb.canPerform(device)) {
             cb.triggered++;
           }
         }
@@ -303,12 +303,23 @@ function createMockMidiremote() {
       return ab;
     },
     makeCommandBinding(surface, category, name) {
+      // Names from the command list in Cubase 15 and 16 README_v1.html. Cubase accepts
+      // any name, but an unknown command never runs.
+      const known = ['Mixer / Meters: Reset', 'Navigate / Up', 'Navigate / Down',
+        'Navigate / Left', 'Navigate / Right'];
+      if (!known.includes(`${category} / ${name}`)) {
+        throw new Error(`unknown Cubase command ${category} / ${name}`);
+      }
       const cb = {
         surface,
         category,
         name,
         triggered: 0,
-        canPerform() { return allowClipReset; },
+        canPerform(activeMapping) {
+          // Cubase 16 throws 'expected native object' without the mapping.
+          if (!activeMapping) throw new Error('Argument 0: expected native object, got undefined');
+          return allowClipReset;
+        },
       };
       commandBindings.push(cb);
       return cb;

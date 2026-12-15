@@ -190,13 +190,69 @@ void main() {
     tester,
   ) async {
     await connect(tester);
-    cc(13, 1, 90);
+    cc(13, 1, 80);
     await settle(tester, 50);
     expect(inStrip(0, find.text('-3.20 dB')), findsOneWidget);
 
     cc(13, 10, 127);
     await settle(tester, 50);
     expect(inStrip(0, find.text('CLIP')), findsOneWidget);
+    await disconnect(tester);
+  });
+
+  testWidgets('CLIP follows the live level while the clip light stays', (
+    tester,
+  ) async {
+    await connect(tester);
+    bool clipLight() =>
+        midi.omcCoordinator.mixerState.stripAt(0).meter.overload;
+
+    cc(13, 1, 127);
+    cc(13, 10, 127);
+    await settle(tester, 20);
+    expect(inStrip(0, find.text('CLIP')), findsOneWidget);
+
+    // Cubase 16 tracks stayed clean at 0.673 of the meter's range (85).
+    cc(13, 1, 85);
+    await settle(tester, 20);
+    expect(inStrip(0, find.text('CLIP')), findsNothing);
+    expect(clipLight(), isTrue);
+
+    // A lit clip light sends no new clip, so the level alone shows CLIP.
+    cc(13, 1, 87);
+    await settle(tester, 20);
+    expect(inStrip(0, find.text('CLIP')), findsOneWidget);
+
+    // A level that stops arriving is silence.
+    await settle(tester, 400);
+    expect(inStrip(0, find.text('CLIP')), findsNothing);
+    expect(clipLight(), isTrue);
+    await disconnect(tester);
+  });
+
+  testWidgets('a lit clip light can be cleared after CLIP has gone', (
+    tester,
+  ) async {
+    await connect(tester);
+    Iterable<int> actions() => host.envelopes
+        .map((e) => e.payload)
+        .whereType<OmcActionPayload>()
+        .map((p) => p.actionCode);
+    await tester.tap(inStrip(0, find.textContaining('dB')));
+    await settle(tester, 200);
+    expect(actions(), isEmpty, reason: 'no clip light is on');
+
+    cc(13, 10, 127);
+    await settle(tester, 3000);
+    expect(inStrip(0, find.text('CLIP')), findsNothing);
+    // The clipped track went quiet while another one plays on.
+    cc(13, 2, 90);
+    await settle(tester, 100);
+
+    host.clearLog();
+    await tester.tap(inStrip(0, find.textContaining('dB')));
+    await settle(tester, 200);
+    expect(actions(), [1]);
     await disconnect(tester);
   });
 

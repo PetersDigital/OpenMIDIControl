@@ -801,12 +801,11 @@ if (host.mTrackSelection && host.mTrackSelection.mAction) {
 }
 
 var clipResetSurface = driver.mSurface.makeCustomValueVariable('OMC Command Clip Reset');
+// The name Cubase 15 and 16 list in README_v1.html. Cubase binds any name, but an
+// unknown command never runs.
 var clipResetBinding = page.makeCommandBinding
-    ? safeCall(page, 'makeCommandBinding', [clipResetSurface, 'Mixer', 'Reset Meters'])
+    ? safeCall(page, 'makeCommandBinding', [clipResetSurface, 'Mixer', 'Meters: Reset'])
     : null;
-if (!clipResetBinding && page.makeCommandBinding) {
-    clipResetBinding = safeCall(page, 'makeCommandBinding', [clipResetSurface, 'Mixer', 'Reset Peaks']);
-}
 if (clipResetBinding) {
     actionSurfaces.clipReset = clipResetSurface;
     actionSurfaces.clipResetBinding = clipResetBinding;
@@ -1401,10 +1400,11 @@ function releaseSurfaceActions(state, force) {
     }
 }
 
-function canPerformCommand(binding) {
+/** Cubase needs the active mapping here: without it canPerform throws. */
+function canPerformCommand(binding, mapping) {
     if (!binding) return true;
     if (typeof binding.canPerform === 'function') {
-        return !!binding.canPerform();
+        return !!mapping && !!binding.canPerform(mapping);
     }
     return true;
 }
@@ -1452,7 +1452,7 @@ function applyContinuousWrite(state, domain, slot, paramIndex, value14) {
 function executeActionCode(state, payload, envelope) {
     var code = payload.actionCode;
     if (code === ACTION_CODE.CLIP_RESET) {
-        if (!canPerformCommand(actionSurfaces.clipResetBinding)) {
+        if (!canPerformCommand(actionSurfaces.clipResetBinding, state.mapping)) {
             sendNack(state, envelope, Omc.ERR.UNSPECIFIED, 'Clip reset unavailable');
             return;
         }
