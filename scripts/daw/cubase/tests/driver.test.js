@@ -7,6 +7,11 @@ const Module = require('module');
 const path = require('path');
 
 const Omc = require('../omc_host_codec_es5');
+
+// The driver writes to the Cubase Script Console; keep it out of the test output.
+const printResult = console.log;
+const scriptLog = [];
+console.log = (...parts) => { scriptLog.push(parts.join(' ')); };
 const driverPath = path.join(__dirname, '..', 'PetersDigital_OpenMIDIControl.js');
 const fixture = JSON.parse(
   fs.readFileSync(path.join(__dirname, '..', 'fixtures', 'mock_session_fixture.json'), 'utf8')
@@ -92,8 +97,12 @@ function createMockMidiremote() {
             b.host.emit(device, v);
           }
         }
+        // Cubase reads an action once per tick: a press in its release's tick is lost.
+        const now = new Date().getTime();
+        const repressed = v >= 0.5 && sv._releasedAt === now;
+        if (v < 0.5) sv._releasedAt = now;
         for (const ab of actionBindings) {
-          if (ab.surface === sv && v >= 0.5) {
+          if (ab.surface === sv && v >= 0.5 && !repressed) {
             ab.action.trigger();
           }
         }
@@ -195,6 +204,7 @@ function createMockMidiremote() {
     mPan: makeHostVal(0.5, 'C'),
   }));
   let selectedIdOverride = null;
+  const linkedObjects = [];
   const selectedChannel = {
     mOnTitleChange: null,
     getUniqueIDString() {
@@ -249,6 +259,7 @@ function createMockMidiremote() {
         },
       },
       makeDirectAccess(ch) {
+        linkedObjects.push(ch);
         return {
           activate() {},
           deactivate() {},
@@ -362,6 +373,7 @@ function createMockMidiremote() {
     bankChannels,
     masterChannel,
     selectedChannel,
+    linkedObjects,
     trackQcs,
     focusedQcs,
     eqBands,
@@ -718,9 +730,10 @@ function drainEnvelopes(mock) {
   let clock = 1000000;
   Date.prototype.getTime = function () { return clock; };
 
-  function startSession() {
+  function startSession(setup) {
     const mock = createMockMidiremote();
     loadDriverWithMock(mock);
+    if (setup) setup(mock);
     const device = { id: 'dev-live' };
     const mapping = { id: 'map-live' };
     mock.driver.mOnActivate(device);
@@ -791,6 +804,56 @@ function drainEnvelopes(mock) {
     mock.setEchoHostChanges(true);
     return s;
   }
+
+  /** A project of numbered tracks that the 8-strip bank can move across. */
+  function useProject(mock, count, selected) {
+    const tracks = Array.from({ length: count }, (_, i) => ({
+      ...fixture.strips[0], id: `trk-${i}`, title: `Track ${i}`, mixerIndex: i + 1,
+    }));
+    const project = { tracks, offset: 0, steps: 0, selected, device: null, mapping: null };
+    const last = Math.max(0, count - 8);
+    project.show = (offset) => {
+      project.offset = Math.max(0, Math.min(last, offset));
+      mock.bankChannels.forEach((ch, i) => {
+        ch._data = tracks[project.offset + i] || null;
+        if (project.device && ch.mOnTitleChange) {
+          ch.mOnTitleChange(project.device, project.mapping, ch._data ? ch._data.title : '');
+        }
+      });
+    };
+    project.select = (id) => {
+      project.selected = id;
+      mock.setSelectedIdOverride(id);
+      if (project.device && mock.selectedChannel.mOnTitleChange) {
+        mock.selectedChannel.mOnTitleChange(project.device, project.mapping, id);
+      }
+    };
+    project.visible = () => mock.bankChannels.map((ch) => (ch._data ? ch._data.id : ''));
+    mock.selectedChannel.getRuntimeID = () =>
+      tracks.find((t) => t.id === project.selected) || { mixerIndex: 999 };
+    const moves = { prevBank: -8, nextBank: 8, shiftLeft: -1, shiftRight: 1 };
+    for (const ab of mock.actionBindings) {
+      const name = ab.surface.name.replace('OMC Action ', '');
+      if (moves[name] === undefined) continue;
+      ab.action = { trigger() { project.steps++; project.show(project.offset + moves[name]); } };
+    }
+    project.show(0);
+    mock.setSelectedIdOverride(selected);
+    return project;
+  }
+
+  function startProject(count, selected) {
+    let project;
+    const s = startSession((mock) => { project = useProject(mock, count, selected); });
+    project.device = s.device;
+    project.mapping = s.mapping;
+    s.project = project;
+    return s;
+  }
+
+  const action = (s, actionCode) => s.send(Omc.MSG.ACTION, {
+    actionCode, slot: 0, paramIndex: 0, arg: 0, targetId: '',
+  });
 
   const locator = (s) =>
     s.mock.page.mHostAccess.mTransport.mTimeDisplay.mPrimary.mTransportLocator;
@@ -1235,6 +1298,121 @@ function drainEnvelopes(mock) {
       assert.deepStrictEqual(edges.map(([v]) => v), [1, 0, 1, 0]);
     },
 
+    'the bank opens at the selected track'() {
+      const s = startProject(24, 'trk-13');
+      s.idle(100);
+      for (const line of ['script loaded', 'page activated', 'app session', 'follow: start, track trk-13',
+        'follow: nextBank', 'follow: stop after 1 steps, track is on strip']) {
+        assert(scriptLog.some((l) => l.includes(line)), `Script Console misses: ${line}`);
+      }
+      assert(s.project.visible().includes('trk-13'), `bank shows ${s.project.visible()}`);
+      s.take();
+      s.send(Omc.MSG.SNAPSHOT_REQUEST, { scopeFlags: 0x03, reason: 7 });
+      s.idle(60);
+      const bank = s.take().envelopes.filter((e) => e.type === Omc.MSG.BANK_STATE).pop();
+      assert.strictEqual(bank.payload.selectedTrackId, 'trk-13');
+      assert(bank.payload.selectedSlot >= 0, 'the selected strip must be lit');
+    },
+
+    'the selected track gets no direct link of its own'() {
+      // Cubase 16 drops the surface on Reload Scripts while one exists.
+      const s = startProject(24, 'trk-13');
+      assert(!s.mock.linkedObjects.includes(s.mock.selectedChannel),
+        'the strips look the selected track up instead');
+      assert(s.mock.linkedObjects.length > 0, 'the strips keep their links');
+    },
+
+    'the bank takes every step the selected track needs'() {
+      const s = startProject(24, 'trk-20');
+      s.idle(100);
+      assert(s.project.visible().includes('trk-20'), `bank shows ${s.project.visible()}`);
+      assert.strictEqual(s.project.steps, 2);
+    },
+
+    'the bank follows a track selected outside it'() {
+      const s = startProject(24, 'trk-0');
+      s.idle(20);
+      s.project.select('trk-20');
+      s.idle(100);
+      assert(s.project.visible().includes('trk-20'), `bank shows ${s.project.visible()}`);
+      s.project.select('trk-3');
+      s.idle(100);
+      assert(s.project.visible().includes('trk-3'), `bank shows ${s.project.visible()}`);
+    },
+
+    'a locked bank stays where it is'() {
+      const s = startProject(24, 'trk-0');
+      s.idle(20);
+      action(s, 2);
+      s.idle(5);
+      s.project.select('trk-20');
+      s.idle(100);
+      assert.strictEqual(s.project.offset, 0);
+      assert.strictEqual(s.project.steps, 0);
+    },
+
+    'a new app session starts with the bank following again'() {
+      const s = startProject(24, 'trk-0');
+      s.idle(20);
+      action(s, 2);
+      s.idle(5);
+      s.sessionId = 0;
+      s.send(Omc.MSG.HELLO, {
+        clientMajor: 1, clientMinor: 0, requestedCapabilities: 0x1FFF, clientName: 'Live',
+      });
+      s.idle();
+      s.sessionId = s.take().envelopes.find((e) => e.type === Omc.MSG.WELCOME)
+        .payload.assignedSessionId;
+      s.project.select('trk-20');
+      s.idle(100);
+      assert(s.project.visible().includes('trk-20'), `bank shows ${s.project.visible()}`);
+    },
+
+    'only instrument and sampler tracks offer the instrument button'() {
+      const s = startProject(8, 'trk-0');
+      const types = ['Audio', 'Instrument', 'Sampler', 'FX', 'MIDI', 'Group', 'Output', 'Audio'];
+      types.forEach((type, i) => {
+        s.mock.bankChannels[i]._data = { ...s.project.tracks[i], type };
+        s.mock.bankChannels[i].mOnTitleChange(s.device, s.mapping, `T${i}`);
+      });
+      s.take();
+      s.send(Omc.MSG.SNAPSHOT_REQUEST, { scopeFlags: 0x01, reason: 7 });
+      s.idle(80);
+      const strips = s.take().envelopes.filter((e) => e.type === Omc.MSG.STRIP_STATE);
+      const offers = (slot) => {
+        const strip = strips.filter((e) => e.payload.slot === slot).pop();
+        return (strip.payload.availabilityMask & (1 << 10)) !== 0;
+      };
+      assert.deepStrictEqual(types.map((_, i) => offers(i)),
+        [false, true, true, false, false, false, false, false]);
+      assert((strips.filter((e) => e.payload.slot === 0).pop().payload.availabilityMask & (1 << 9)) !== 0,
+        'the other buttons stay available');
+    },
+
+    'banking by hand is not undone'() {
+      const s = startProject(24, 'trk-2');
+      s.idle(20);
+      action(s, 5);
+      s.idle(100);
+      assert.strictEqual(s.project.offset, 8);
+      // A bank press overrides a selection the bank has not reached yet.
+      s.project.select('trk-20');
+      action(s, 4);
+      s.idle(100);
+      assert.strictEqual(s.project.offset, 0);
+    },
+
+    'the bank stops looking for a track it cannot show'() {
+      const s = startProject(24, 'trk-0');
+      s.idle(20);
+      s.project.select('hidden-track');
+      s.idle(200);
+      const steps = s.project.steps;
+      assert(steps <= 4, `steps taken: ${steps}`);
+      s.idle(200);
+      assert.strictEqual(s.project.steps, steps, 'the bank must come to rest');
+    },
+
     'arrow buttons run the Cubase navigation commands'() {
       const s = startSession();
       const names = { 8: 'Up', 9: 'Left', 10: 'Right', 11: 'Down' };
@@ -1264,5 +1442,5 @@ function drainEnvelopes(mock) {
     console.error(failures.join('\n'));
     process.exit(1);
   }
-  console.log('PASS: Cubase ES5 production driver verification passed');
+  printResult('PASS: Cubase ES5 production driver verification passed');
 }());

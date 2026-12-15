@@ -36,6 +36,8 @@ var TRANSPORT_MIN_INTERVAL_MS = 50;  // Timecode cap so playback leaves room for
 var TEXT_MIN_INTERVAL_MS = 60;       // Per-control display text cap while a value is moving
 var WRITE_GUARD_MS = 350;            // Suppresses value echo after an app write
 var ACTION_HOLD_MS = 45;             // Cubase can miss a press released in the same tick
+var FOLLOW_STEP_TIMEOUT_MS = 400;    // A bank that does not move by then is at its end
+var FOLLOW_MAX_STEPS = 128;          // Bank steps taken to reach one selected track
 
 var PARAM_AVAIL = {
     UNKNOWN: 0,
@@ -178,6 +180,7 @@ var extParamDefs = [];
 var extParamDefsByKey = {};
 var sessions = [];
 var nextSessionId = 1;
+log('script loaded');
 
 function safeCall(target, method, args) {
     if (!target || typeof target[method] !== 'function') return null;
@@ -190,6 +193,13 @@ function safeCall(target, method, args) {
 
 function nowMs() {
     return new Date().getTime();
+}
+
+/** Writes rare events to the MIDI Remote Script Console (Studio > MIDI Remote Manager). */
+function log(message) {
+    if (typeof console === 'undefined' || !console || typeof console.log !== 'function') return;
+    var t = nowMs() % 100000;
+    console.log('[OMC ' + DRIVER_VERSION + ' ' + t + '] ' + message);
 }
 
 function clamp14(v) {
@@ -290,6 +300,7 @@ function makeDeviceState(device) {
         revision: 0,
         lastMeterTxMs: 0,
         pressedActions: {},
+        actionReleasedAtMs: 0,
         lastTransportTxMs: 0,
         slots: slotCaches,
         extParams: {},
@@ -313,6 +324,12 @@ function makeDeviceState(device) {
             followLocked: false,
             selectedSlot: -1,
             selectedTrackId: ''
+        },
+        follow: {
+            targetId: '',
+            firstAtStep: -1,
+            stepAtMs: 0,
+            steps: 0
         },
         transport: {
             playing: false,
@@ -951,6 +968,13 @@ function refreshSlotMetadata(state, mapping, slotIndex) {
     syncBool('instrument');
 }
 
+/** Buttons a strip offers: an instrument opens only on instrument and sampler tracks. */
+function stripAvailability(mask, channelType) {
+    var hasInstrument = channelType === 0 || channelType === CHANNEL_TYPE_MAP.Instrument ||
+        channelType === CHANNEL_TYPE_MAP.Sampler;
+    return hasInstrument ? mask : (mask & ~STRIP_FLAG.INSTRUMENT_OPEN);
+}
+
 function stripIdentity(cache) {
     return [cache.trackId, cache.mixerIndex, cache.channelType, cache.title].join('\n');
 }
@@ -981,9 +1005,87 @@ function updateBankState(state, mapping) {
 function followSelection(state, mapping) {
     var prevSelected = state.bank.selectedTrackId;
     updateBankState(state, mapping);
-    if (state.hostSession.sessionId() !== 0 && state.bank.selectedTrackId !== prevSelected) {
-        refreshExtendedParameters(state, mapping, true);
+    if (state.bank.selectedTrackId !== prevSelected) {
+        armFollow(state);
+        if (state.hostSession.sessionId() !== 0) {
+            refreshExtendedParameters(state, mapping, true);
+        }
     }
+}
+
+function readMixerIndex(access, channel, mapping) {
+    if (!access || !channel || !mapping) return -1;
+    var runtime = safeCall(channel, 'getRuntimeID', [mapping]);
+    if (runtime === null || runtime === undefined) return -1;
+    var idx = safeCall(access, 'getMixerChannelIndex', [mapping, runtime]);
+    return typeof idx === 'number' ? idx : -1;
+}
+
+/** Brings the selected track onto a strip, unless the app locked the bank. */
+function armFollow(state) {
+    var follow = state.follow;
+    follow.targetId = state.bank.selectedTrackId;
+    follow.firstAtStep = -1;
+    follow.steps = 0;
+    if (follow.targetId) log('follow: start, track ' + follow.targetId);
+}
+
+function stopFollow(state, reason) {
+    if (state.follow.targetId) {
+        log('follow: stop after ' + state.follow.steps + ' steps, ' + (reason || 'bank button'));
+    }
+    state.follow.targetId = '';
+}
+
+/** Moves the bank one step at a time until the selected track is on a strip. */
+function stepFollow(state, tNow) {
+    var follow = state.follow;
+    var mapping = state.mapping;
+    if (!follow.targetId || !mapping) return;
+    if (state.bank.followLocked || readSelectedTrackId(mapping) !== follow.targetId) {
+        stopFollow(state, state.bank.followLocked ? 'locked' : 'selection changed');
+        return;
+    }
+    var first = -1;
+    var last = -1;
+    for (var i = 0; i < STRIP_COUNT; i++) {
+        var id = readTrackId(i, mapping);
+        if (!id) continue;
+        if (id === follow.targetId) {
+            stopFollow(state, 'track is on strip ' + (i + 1));
+            return;
+        }
+        var idx = readMixerIndex(slots[i].access, slots[i].channel, mapping);
+        if (idx < 0) continue;
+        if (first < 0 || idx < first) first = idx;
+        if (idx > last) last = idx;
+    }
+    if (hasAnyActiveTouch(state) || Object.keys(state.pressedActions).length > 0) return;
+    // A press in the tick of the last release is lost, so the next step waits.
+    if (tNow - state.actionReleasedAtMs < ACTION_HOLD_MS) return;
+    if (follow.firstAtStep >= 0 && first === follow.firstAtStep) {
+        // Cubase moves the bank a little later; one that stays put is at its end.
+        if (tNow - follow.stepAtMs >= FOLLOW_STEP_TIMEOUT_MS) stopFollow(state, 'bank did not move');
+        return;
+    }
+    // A direct link to the selected track makes Cubase drop the surface on Reload
+    // Scripts, so a strip's link looks the selected track up.
+    var target = readMixerIndex(slots[0].access, selectedHostChannel, mapping);
+    // A track between the strips is hidden, or no mixer channel: the bank cannot show it.
+    if (first < 0 || target < 0 || (target >= first && target <= last) ||
+        follow.steps >= FOLLOW_MAX_STEPS) {
+        stopFollow(state, 'cannot reach it (strips ' + first + '-' + last + ', track ' + target + ')');
+        return;
+    }
+    var step = target < first ? 'prevBank' : 'nextBank';
+    log('follow: ' + step + ' (strips ' + first + '-' + last + ', track ' + target + ')');
+    if (!triggerSurfaceAction(state, step)) {
+        stopFollow(state, 'no bank action');
+        return;
+    }
+    follow.steps += 1;
+    follow.firstAtStep = first;
+    follow.stepAtMs = tNow;
 }
 
 function packStripFlags(cache) {
@@ -1124,7 +1226,7 @@ function enqueueSnapshot(state, scopeFlags) {
                 present: isPresent,
                 channelType: c.channelType,
                 mixerIndex: c.mixerIndex,
-                availabilityMask: isPresent ? mask : 0,
+                availabilityMask: isPresent ? stripAvailability(mask, c.channelType) : 0,
                 flags: isPresent ? packStripFlags(c) : 0,
                 colorRgba: c.colorRgba,
                 trackId: c.trackId,
@@ -1279,6 +1381,7 @@ function releaseSurfaceActions(state, force) {
         if (!force && nowMs() - state.pressedActions[keys[i]] < ACTION_HOLD_MS) continue;
         delete state.pressedActions[keys[i]];
         actionSurfaces[keys[i]].setProcessValue(state.device, 0);
+        state.actionReleasedAtMs = nowMs();
     }
 }
 
@@ -1348,8 +1451,11 @@ function executeActionCode(state, payload, envelope) {
     if (code === ACTION_CODE.TOGGLE_FOLLOW_LOCK) {
         state.bank.followLocked = !state.bank.followLocked;
         state.dirtyBank = true;
+        armFollow(state);
         return;
     }
+    // Banking by hand wins over following the selection.
+    stopFollow(state);
     if (hasAnyActiveTouch(state)) {
         state.pendingBankAction = code;
         return;
@@ -1391,6 +1497,9 @@ function handleInboundEnvelope(state, channel, envelope) {
             state.pendingSnapshotScopeFlags = 0;
             state.activeSnapshot = null;
             state.framesInFlight = [];
+            log('app session ' + state.hostSession.sessionId() + ' started');
+            // A lock belongs to the app session that set it.
+            state.bank.followLocked = false;
         }
         if (resHello.replyBytes) {
             queueEnvelope(state, Omc.CONTROL_CHANNEL, resHello.replyBytes);
@@ -1404,6 +1513,7 @@ function handleInboundEnvelope(state, channel, envelope) {
 
 
     if (envelope.type === Omc.MSG.GOODBYE) {
+        log('app session ' + sessionId + ' ended');
         state.txControlQueue = [];
         state.txLiveMetaQueue = [];
         state.txMetadataQueue = [];
@@ -1592,6 +1702,7 @@ function bindTransportNote(note, actionName) {
                     ACTION_CODE.CHANNEL_RIGHT;
                 return;
             }
+            stopFollow(state);
             triggerSurfaceAction(state, actionName);
             return;
         }
@@ -1682,14 +1793,17 @@ bindExtendedCcChannel(SEND_CHANNEL, DOMAIN.SEND, 0, 31, function (cc) {
 });
 
 driver.mOnActivate = function (device) {
+    log('device activated');
     getState(device);
 };
 
 driver.mOnDeactivate = function (device) {
+    log('device deactivated');
     sessions = sessions.filter(function (s) { return s.device !== device; });
 };
 
 page.mOnActivate = function (device, mapping) {
+    log('page activated');
     var state = getState(device);
     state.mapping = mapping;
     for (var i = 0; i < slots.length; i++) {
@@ -1697,6 +1811,7 @@ page.mOnActivate = function (device, mapping) {
         refreshSlotMetadata(state, mapping, i);
     }
     updateBankState(state, mapping);
+    armFollow(state);
     refreshExtendedParameters(state, mapping);
     if (state.hostSession.sessionId() !== 0) {
         enqueueSnapshot(state, 0xFF);
@@ -1704,10 +1819,12 @@ page.mOnActivate = function (device, mapping) {
 };
 
 page.mOnDeactivate = function (device, mapping) {
+    log('page deactivated');
     for (var i = 0; i < slots.length; i++) {
         safeCall(slots[i].access, 'deactivate', [mapping]);
     }
     var state = getState(device);
+    stopFollow(state, 'page deactivated');
     releaseSurfaceActions(state, true);
     state.mapping = null;
     state.controlRx.reset();
@@ -1986,6 +2103,7 @@ driver.mOnIdle = function (device) {
             readSelectedTrackId(state.mapping) !== state.bank.selectedTrackId) {
             followSelection(state, state.mapping);
         }
+        stepFollow(state, tNow);
         pollSilentMoves(state, device, tNow);
         confirmSettledWrites(state, device, tNow);
         if (tNow - state.lastFrameConfirmMs >= FRAME_CONFIRM_TIMEOUT_MS) {
