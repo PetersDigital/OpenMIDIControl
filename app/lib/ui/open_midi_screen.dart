@@ -1029,6 +1029,14 @@ class _DynamicConnectionIslandState
             sharedMixerStateProvider.select((m) => m.value?.session.status),
           )
         : null;
+    if (surface == 'OMC-HP') {
+      ref.listen(
+        sharedMixerStateProvider.select((m) => m.value?.session.status),
+        (previous, next) {
+          if (previous != null && previous != next) _expandTemporarily();
+        },
+      );
+    }
     final bindings = ref.watch(midiRouteBindingsProvider).value;
     final networkPhase = Platform.isAndroid
         ? ref.watch(_islandNetworkPhase)
@@ -1085,13 +1093,25 @@ class _DynamicConnectionIslandState
     final connectionText = networkGeneric || networkSurface || approval
         ? splitRouteText
         : route == null
-        ? statusText
+        ? '$statusText$omcHostSuffix'
         : '$surface · ${route.protocol.label}'
               '${route.isUmp ? ' UMP' : ''} · ${route.transport}'
               '${surface == 'OMC-HP' ? omcHostSuffix : (mcuStatus == McuSessionStatus.awaitingFeedback ? ' · Waiting for host' : '')}';
 
+    // With Open Host Protocol the dot follows the DAW, so a missing script
+    // does not look ready. The text still names each route.
+    final omcColor = switch (omcStatus) {
+      MixerSessionStatus.ready => const Color(0xFF66BB6A),
+      MixerSessionStatus.negotiating ||
+      MixerSessionStatus.synchronizing ||
+      MixerSessionStatus.recovering => const Color(0xFFFFCA28),
+      MixerSessionStatus.waitingForAdapter ||
+      MixerSessionStatus.incompatible => const Color(0xFFE57373),
+      _ => null,
+    };
     final indicatorColor = switch (networkPhase) {
       NetworkMidi2ConnectionPhase.waitingForApproval => const Color(0xFFFFCA28),
+      _ when omcColor != null => omcColor,
       NetworkMidi2ConnectionPhase.connected
           when networkGeneric || networkSurface =>
         const Color(0xFF66BB6A),

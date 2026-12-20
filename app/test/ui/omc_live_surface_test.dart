@@ -41,6 +41,7 @@ void main() {
     WidgetTester tester, {
     bool header = false,
     bool pages = false,
+    bool island = false,
   }) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(384, 832);
@@ -75,7 +76,9 @@ void main() {
         container: container,
         child: MaterialApp(
           home: Scaffold(
-            body: header
+            body: island
+                ? const Center(child: DynamicConnectionIsland())
+                : header
                 ? const MidiTransportGrid()
                 : pages
                 ? const PerformanceZone(isMobile: true)
@@ -253,6 +256,46 @@ void main() {
     await tester.tap(inStrip(0, find.textContaining('dB')));
     await settle(tester, 200);
     expect(actions(), [1]);
+    await disconnect(tester);
+  });
+
+  testWidgets('the island turns red and opens when the DAW script is gone', (
+    tester,
+  ) async {
+    await connect(tester, island: true);
+    final dot = find.byWidgetPredicate(
+      (w) =>
+          w is Container &&
+          w.decoration is BoxDecoration &&
+          (w.decoration! as BoxDecoration).shape == BoxShape.circle,
+    );
+    Color? dotColor() =>
+        (tester.widget<Container>(dot).decoration! as BoxDecoration).color;
+    bool open(String text) =>
+        tester
+            .widget<AnimatedOpacity>(
+              find
+                  .ancestor(
+                    of: find.textContaining(text),
+                    matching: find.byType(AnimatedOpacity),
+                  )
+                  .first,
+            )
+            .opacity ==
+        1;
+    await settle(tester, 3500);
+    expect(dotColor(), const Color(0xFF66BB6A));
+    expect(open('Ready'), isFalse);
+
+    // Cubase closed: heartbeats go unanswered, then the app calls again.
+    // The session counts real time, so skip ahead instead of waiting.
+    host.online = false;
+    for (var i = 1; i <= 12; i++) {
+      midi.omcCoordinator.poll(midi.currentStopwatchMs + i * 2000);
+    }
+    await settle(tester, 200);
+    expect(open('No DAW script'), isTrue);
+    expect(dotColor(), const Color(0xFFE57373));
     await disconnect(tester);
   });
 

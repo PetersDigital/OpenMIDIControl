@@ -43,6 +43,7 @@ The format is based on **Keep a Changelog**, and this project adheres to **Seman
 - Tapping a fader's level readout clears Cubase's clip lights. The script bound commands named `Reset Meters` and `Reset Peaks`, which Cubase does not have, and checked them without the mapping Cubase requires. It now uses `Mixer / Meters: Reset`. The tap also works for as long as the clip light is on, not only in the 2.5 s it shows `CLIP`.
 - `CLIP` in a fader's readout follows the live level: it shows on a new clip or while the level is at or above 0 dBFS, and goes as soon as the level drops, instead of staying 2.5 s. The red clip line stays until it is reset.
 - After the app was killed or updated during a Network MIDI 2.0 session, it no longer stays out of sync until a manual Disconnect and connect. Windows kept counting from the old session and dropped the app's packets as old; the app now resets the session when packets arrive from far behind, which keeps the Windows endpoint and Cubase's surface.
+- With Open Host Protocol, the connection island dot follows the DAW: green when the mixer is ready, amber while it connects or synchronizes, and red when no DAW script answers or the script needs an update. The island opens briefly when that state changes, and the DAW state also shows when no route is selected.
 
 [Full Changelog](https://github.com/PetersDigital/OpenMIDIControl/compare/v0.6.1...HEAD)
 
