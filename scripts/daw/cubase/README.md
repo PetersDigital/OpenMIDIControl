@@ -22,7 +22,7 @@ Copy both `PetersDigital_OpenMIDIControl.js` and `omc_host_codec_es5.js` into Cu
 Then in Cubase:
 
 1. Open **Studio -> MIDI Remote Manager -> Scripts** and click **Reload Scripts**.
-2. Automatic detection attaches strictly to explicit OpenMIDIControl Surface port pairs (`OpenMIDIControl Surface`, `OpenMIDIControl-*`, or loopback `OpenMIDIControl Gate 0 (A)`). Generic USB ports are intentionally excluded so unrelated MIDI devices are never claimed.
+2. Automatic detection attaches strictly to explicit OpenMIDIControl Surface port pairs (names containing `OpenMIDIControl Surface` or `OpenMIDIControl-`). Generic USB ports and the old `OpenMIDIControl Gate 0` test loopbacks are intentionally excluded so unrelated MIDI devices are never claimed.
 3. For USB peripheral or renamed Windows MIDI ports, click **+** in MIDI Remote Manager, select `PetersDigital / OpenMIDIControl`, and assign the dedicated bidirectional Surface Input/Output ports manually. Keep the Surface port pair excluded from **All MIDI Inputs**.
 
 ## First Run
@@ -32,6 +32,7 @@ Then in Cubase:
 3. If that port pair was used for Mackie Control, remove the Mackie Control device in **Studio Setup**. Only one of them can own the ports.
 4. In the app, open **MIDI Ports Configuration**. Set **Surface Protocol** to **Open Host Protocol** and choose the **Surface Route**.
 5. For Network MIDI 2.0, connect to the computer once. The app remembers it.
+6. In Cubase 16, set **MIDI Technology** to **Windows MIDI Services (preview)** in **Studio Setup**. In that mode Cubase reconnects by itself when the app restarts. Cubase 15 offers only WinRT MIDI, which needs **Reload Scripts** after an app restart (see below).
 
 Afterwards Cubase and the app can start in any order. The **DAW Connection** card shows which part is missing:
 
@@ -39,12 +40,15 @@ Afterwards Cubase and the app can start in any order. The **DAW Connection** car
 | --- | --- |
 | Surface: Not connected | USB cable or Network MIDI 2.0 connection |
 | DAW script: No answer | Cubase is running, and the script is enabled and uses the Surface port |
+| DAW script: No answer after restarting the app, Cubase 15 | Click **Reload Scripts** in **MIDI Remote Manager -> Scripts** |
 | DAW script: needs an update | Install the script that matches the app version, then press **Resync mixer** |
 | Wrong or old mixer content | Press **Resync mixer** |
 
 The script writes load, activation, app sessions and bank-follow steps to the **Script Console** (**Studio -> MIDI Remote Manager -> Scripts**).
 
 **Network MIDI 2.0 and a running Cubase:** each time the app's Network MIDI session ends, Windows removes the Surface endpoint and adds it back on the next connection. Cubase 15 and 16 have crashed while handling that change, and after it **Reload Scripts** can drop the surface. Avoid **Disconnect** in the app while Cubase is open, and keep **Stay connected in the background** on. If the surface is gone after a reconnect, restart Cubase: it finds the surface again by name.
+
+**Cubase 15 after an app restart:** in WinRT MIDI mode, Cubase 15 does not reopen the Surface port after it goes away and comes back while Cubase is running, so the app stays at **DAW script: No answer**. Click **Reload Scripts** once. A Cubase restart with the app running needs nothing, and a Surface port that first appears while Cubase 15 runs is opened normally. Cubase 16 in Windows MIDI Services mode has no such gap.
 
 ## Architecture & Design Notes
 
